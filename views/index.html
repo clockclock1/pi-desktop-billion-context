@@ -1,0 +1,1175 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+    <title>Billion Context</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: color-mix(in srgb, currentColor 4%, transparent);
+        --bg2: color-mix(in srgb, currentColor 7%, transparent);
+        --line: color-mix(in srgb, currentColor 15%, transparent);
+        --line2: color-mix(in srgb, currentColor 28%, transparent);
+        --muted: color-mix(in srgb, currentColor 62%, transparent);
+        --faint: color-mix(in srgb, currentColor 46%, transparent);
+        --ok: #1f8a5b;
+        --warn: #a96900;
+        --bad: #c53a3a;
+        --info: #2f6fce;
+        --accent: #6d5efc;
+        --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ok: #4ec08e;
+          --warn: #e0a63c;
+          --bad: #f07a7a;
+          --info: #7aa7ff;
+          --accent: #a79bff;
+        }
+      }
+      * { box-sizing: border-box; }
+      html { -webkit-text-size-adjust: 100%; }
+      body {
+        margin: 0;
+        padding: 16px 18px 22px;
+        font: 13px/1.55 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+        color: inherit;
+        background: transparent;
+      }
+      code { font-family: var(--mono); font-size: 11px; }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+      .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .logo {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        display: grid;
+        place-items: center;
+        flex: none;
+        font-weight: 700;
+        font-size: 13px;
+        letter-spacing: 0.02em;
+        color: #fff;
+        background: linear-gradient(135deg, #6d5efc, #2f9e8f);
+        box-shadow: 0 2px 8px rgba(50, 50, 120, 0.25);
+      }
+      .brand-text { min-width: 0; }
+      h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: 0.01em; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .ver-chip { font: 500 11px var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; }
+      .sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+      .top-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 11px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+      .pill[data-state="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+      .pill[data-state="warn"] .dot { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 20%, transparent); }
+      .pill[data-state="bad"] .dot { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent); }
+      .pill[data-state="ok"] { border-color: color-mix(in srgb, var(--ok) 42%, transparent); color: var(--ok); }
+      .pill[data-state="warn"] { border-color: color-mix(in srgb, var(--warn) 42%, transparent); color: var(--warn); }
+      .pill[data-state="bad"] { border-color: color-mix(in srgb, var(--bad) 48%, transparent); color: var(--bad); }
+      .updated { font-size: 11px; color: var(--faint); }
+
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        margin-bottom: 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+      }
+      .btn {
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line2);
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      .btn:hover:not(:disabled) { background: var(--bg2); border-color: color-mix(in srgb, currentColor 38%, transparent); }
+      .btn:disabled { opacity: 0.5; cursor: default; }
+      .btn.primary { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); font-weight: 600; }
+      .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+      .btn.ghost { color: var(--muted); border-color: var(--line); }
+      .field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+      input[type="number"] {
+        width: 92px;
+        font: inherit;
+        font-size: 12px;
+        padding: 4px 8px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: inherit;
+      }
+      .toolbar-note { margin-left: auto; font-size: 11px; color: var(--faint); }
+      button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+      .banner {
+        padding: 9px 12px;
+        margin-bottom: 12px;
+        border-radius: 9px;
+        border: 1px solid color-mix(in srgb, var(--bad) 50%, transparent);
+        background: color-mix(in srgb, var(--bad) 10%, transparent);
+        color: var(--bad);
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .block {
+        margin: 0 0 14px;
+        padding: 12px 13px 13px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: color-mix(in srgb, currentColor 2.2%, transparent);
+      }
+      .sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+      .sec-head h2 { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: 0.02em; display: flex; align-items: center; gap: 6px; }
+      .sec-head h2::before { content: ""; width: 3px; height: 12px; border-radius: 2px; background: var(--accent); display: inline-block; }
+      .hint { font-size: 11px; color: var(--faint); }
+      .badge {
+        margin-left: auto;
+        font-size: 11px;
+        font-weight: 600;
+        border-radius: 999px;
+        padding: 1px 9px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      .badge[data-tone="bad"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 8%, transparent); }
+      .badge[data-tone="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+      .badge[data-tone="ok"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); background: color-mix(in srgb, var(--ok) 8%, transparent); }
+
+      .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 8px; }
+      .fact { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+      .fact .k { font-size: 10.5px; letter-spacing: 0.03em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .fact .v { margin-top: 3px; font-size: 14px; font-weight: 650; line-height: 1.35; word-break: break-word; overflow-wrap: anywhere; }
+      .fact .v.mono { font: 600 11.5px/1.45 var(--mono); }
+      .fact .v.small { font-size: 12px; font-weight: 600; }
+      .fact .s { margin-top: 2px; font-size: 10.5px; color: var(--faint); word-break: break-all; line-height: 1.4; }
+      .fact.tone-ok .v { color: var(--ok); }
+      .fact.tone-warn .v { color: var(--warn); }
+      .fact.tone-bad .v { color: var(--bad); }
+      .fact.tone-info .v { color: var(--info); }
+
+      .fault-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+      .fault {
+        border: 1px solid var(--line);
+        border-left: 3px solid var(--muted);
+        border-radius: 9px;
+        padding: 8px 10px;
+        background: var(--bg);
+        min-width: 0;
+      }
+      .fault.tone-bad { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--bg)); }
+      .fault.tone-warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, var(--bg)); }
+      .fault.tone-info { border-left-color: var(--info); }
+      .fault.tone-ok { border-left-color: var(--ok); }
+      .fault-head { display: flex; align-items: baseline; gap: 8px; }
+      .fault-title { font-size: 12px; font-weight: 650; flex: 1; min-width: 0; word-break: break-word; }
+      .fault-tag {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 0 6px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        white-space: nowrap;
+        flex: none;
+      }
+      .tone-bad .fault-tag { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+      .tone-warn .fault-tag { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+      .tone-info .fault-tag { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); }
+      .tone-ok .fault-tag { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+      .fault-detail {
+        margin-top: 4px;
+        font-size: 11.5px;
+        line-height: 1.5;
+        color: color-mix(in srgb, currentColor 84%, transparent);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 130px;
+        overflow: auto;
+      }
+      .fault-meta { margin-top: 4px; font-size: 10.5px; color: var(--faint); word-break: break-all; }
+
+      .logs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      @media (max-width: 680px) { .logs-grid { grid-template-columns: 1fr; } }
+      .log-panel { min-width: 0; }
+      .log-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; flex-wrap: wrap; }
+      .log-head h3 { margin: 0; font-size: 11.5px; font-weight: 600; }
+      .tag { font: 600 10px/1.5 var(--mono); padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+      .tag.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+      .tag.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+      .log {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: color-mix(in srgb, currentColor 5%, transparent);
+        height: 190px;
+        overflow: auto;
+        font: 11px/1.55 var(--mono);
+      }
+      .log-line { padding: 2px 8px; border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent); white-space: pre-wrap; word-break: break-all; }
+      .log-line:last-child { border-bottom: none; }
+      .log-line.lv-error { color: color-mix(in srgb, var(--bad) 82%, currentColor); }
+      .log-line.lv-warn { color: color-mix(in srgb, var(--warn) 78%, currentColor); }
+      .log-empty { padding: 10px; color: var(--faint); font-size: 11px; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+
+      .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 9px; max-height: 330px; }
+      table { width: 100%; border-collapse: collapse; font-size: 11.5px; min-width: 860px; }
+      thead th {
+        text-align: left;
+        font-weight: 600;
+        font-size: 10.5px;
+        color: var(--muted);
+        padding: 7px 8px;
+        border-bottom: 1px solid var(--line2);
+        white-space: nowrap;
+        background: color-mix(in srgb, currentColor 4%, transparent);
+      }
+      tbody td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      tbody tr:last-child td { border-bottom: none; }
+      tbody tr:hover td { background: color-mix(in srgb, currentColor 3%, transparent); }
+      .num { text-align: right; white-space: nowrap; }
+      .s-title { max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 12px; }
+      .s-sub { margin-top: 2px; font: 10px var(--mono); color: var(--faint); white-space: nowrap; max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
+      .state { display: flex; align-items: center; gap: 5px; white-space: nowrap; flex-wrap: wrap; }
+      .sdot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); display: inline-block; }
+      .sdot.live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent); }
+      .mini-tag { font-size: 9.5px; border: 1px solid var(--line); border-radius: 999px; padding: 0 5px; color: var(--muted); }
+      .two { white-space: nowrap; line-height: 1.5; }
+      .two.dim { color: var(--muted); }
+      .bar-wrap { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+      .bar { flex: none; width: 44px; height: 5px; border-radius: 3px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
+      .bar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+      .bar.ok i { background: var(--ok); }
+      .bar.warn i { background: var(--warn); }
+      .bar.bad i { background: var(--bad); }
+      .bar-num { font-size: 10.5px; color: var(--muted); }
+      .cell-sub { font-size: 10px; color: var(--faint); white-space: nowrap; }
+
+      .det { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); }
+      .det summary { cursor: pointer; font-size: 11.5px; color: var(--muted); user-select: none; }
+      .det summary:hover { color: currentColor; }
+      .det pre {
+        margin: 8px 0 2px;
+        padding: 8px;
+        border-radius: 7px;
+        background: color-mix(in srgb, currentColor 5%, transparent);
+        font: 10.5px/1.5 var(--mono);
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 260px;
+        overflow: auto;
+      }
+      .empty { padding: 14px 4px; color: var(--faint); font-size: 12px; font-style: italic; }
+      .foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--faint); font-size: 10.5px; line-height: 1.7; }
+    </style>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">BC</div>
+        <div class="brand-text">
+          <h1>Billion Context <span class="ver-chip" id="hdrVersion">—</span></h1>
+          <p class="sub">上下文压缩代理 · 运行状态与故障诊断 · 基于 ranxianglei/billion-context（MIT）</p>
+        </div>
+      </div>
+      <div class="top-right">
+        <span class="pill" id="pill" data-state="idle" role="status" aria-live="polite"><span class="dot"></span><span id="pillText">检测中…</span></span>
+        <span class="updated" id="updated">尚未刷新</span>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <button id="refresh" class="btn" type="button">刷新</button>
+      <button id="startBtn" class="btn primary" type="button">启动 / 重试代理</button>
+      <button id="copyBtn" class="btn ghost" type="button" title="复制当前面板的完整原始数据 JSON">复制诊断</button>
+      <label class="field">端口
+        <input id="portInput" type="number" min="1" max="65535" placeholder="自动发现" aria-label="代理端口（留空自动发现）" />
+      </label>
+      <span class="toolbar-note" id="autoNote">每 15 秒自动刷新 · 留空端口为自动发现</span>
+    </div>
+
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <main>
+      <section class="block" aria-labelledby="h-status">
+        <div class="sec-head"><h2 id="h-status">运行状态</h2><span class="hint" id="statusHint"></span></div>
+        <div class="facts" id="facts"></div>
+      </section>
+
+      <section class="block" aria-labelledby="h-faults">
+        <div class="sec-head"><h2 id="h-faults">故障与告警</h2><span class="badge" id="faultCount" data-tone="ok">0</span></div>
+        <div class="fault-grid" id="faults"></div>
+      </section>
+
+      <section class="block" aria-labelledby="h-logs">
+        <div class="sec-head"><h2 id="h-logs">日志（近期 error / warn）</h2><span class="hint" id="logMeta"></span></div>
+        <div class="logs-grid">
+          <div class="log-panel">
+            <div class="log-head"><h3>错误日志</h3><span class="tag bad" id="errBadge">0</span><span class="hint" id="errMeta"></span></div>
+            <div class="log" id="errLog"></div>
+          </div>
+          <div class="log-panel">
+            <div class="log-head"><h3>警告日志</h3><span class="tag warn" id="warnBadge">0</span><span class="hint" id="warnMeta"></span></div>
+            <div class="log" id="warnLog"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="block" id="overviewSection" aria-labelledby="h-overview">
+        <div class="sec-head"><h2 id="h-overview">压缩与缓存总览</h2><span class="hint" id="overviewHint"></span></div>
+        <div class="facts" id="overviewFacts"></div>
+        <div id="overviewEmpty" class="empty" hidden>暂无总览数据。</div>
+      </section>
+
+      <section class="block" id="sessionsSection" aria-labelledby="h-sessions">
+        <div class="sec-head"><h2 id="h-sessions">最近会话</h2><span class="hint" id="sessionsMeta"></span></div>
+        <div class="table-wrap" id="sessionsWrap">
+          <table>
+            <thead>
+              <tr>
+                <th>状态</th>
+                <th>会话 / 标题</th>
+                <th>模型 / 协议</th>
+                <th class="num">请求</th>
+                <th>上下文（当前 / 窗口）</th>
+                <th class="num">块</th>
+                <th>缓存命中</th>
+                <th>Token 入 / 缓 / 出</th>
+                <th class="num">节省</th>
+                <th>最后活动</th>
+              </tr>
+            </thead>
+            <tbody id="sessionsBody"></tbody>
+          </table>
+        </div>
+        <div id="sessionsEmpty" class="empty" hidden>暂无会话数据。</div>
+      </section>
+
+      <section class="block" aria-labelledby="h-engine">
+        <div class="sec-head"><h2 id="h-engine">引擎、配置与诊断</h2><span class="hint">插件侧与代理侧运行环境</span></div>
+        <div class="facts" id="engineFacts"></div>
+        <details class="det">
+          <summary>原始诊断数据（snapshot / diagnostics / health）</summary>
+          <pre id="diagJson">—</pre>
+        </details>
+        <details class="det">
+          <summary>代理状态与冲突 / 存储（/__bili/status）</summary>
+          <pre id="statusJson">—</pre>
+        </details>
+        <details class="det">
+          <summary>代理配置（/__bili/config）</summary>
+          <pre id="configJson">—</pre>
+        </details>
+      </section>
+
+      <footer class="foot">
+        数据来源：插件探测（<code>/__bili/health</code>、<code>/__bili/stats</code>）与代理接口（<code>/__bili/status</code>、<code>/__bili/overview</code>、<code>/__bili/sessions</code>、<code>/__bili/logs</code>、<code>/__bili/config</code>）。
+        <code>visibilityMarkers</code> 关闭后，压缩/状态回执不再以可见文本写入会话历史。日志面板显示最近 60 条 error 与 warn（新→旧）。
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        "use strict";
+
+        var bridge = window.pluginBridge;
+        var state = { data: null, busy: false };
+
+        function $(id) { return document.getElementById(id); }
+        function msg(error) { return error && error.message ? error.message : String(error); }
+
+        var pill = $("pill");
+        var pillText = $("pillText");
+        var hdrVersion = $("hdrVersion");
+        var updated = $("updated");
+        var banner = $("banner");
+        var refreshBtn = $("refresh");
+        var startBtn = $("startBtn");
+        var copyBtn = $("copyBtn");
+        var portInput = $("portInput");
+
+        function h(tag, cls, text) {
+          var el = document.createElement(tag);
+          if (cls) el.className = cls;
+          if (text !== undefined && text !== null) el.textContent = String(text);
+          return el;
+        }
+        function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+        function asArray(v) { return Array.isArray(v) ? v : []; }
+        function isNum(v) { return typeof v === "number" && Number.isFinite(v); }
+        function isText(v) { return typeof v === "string" && v.length > 0; }
+
+        function fmtInt(n) { return isNum(n) ? Math.round(n).toLocaleString("en-US") : "—"; }
+        function fmtCompact(n) {
+          if (!isNum(n)) return "—";
+          var sign = n < 0 ? "-" : "";
+          var a = Math.abs(n);
+          if (a >= 1e12) return sign + (a / 1e12).toFixed(2) + "T";
+          if (a >= 1e9) return sign + (a / 1e9).toFixed(2) + "B";
+          if (a >= 1e6) return sign + (a / 1e6).toFixed(2) + "M";
+          if (a >= 1e4) return sign + (a / 1e3).toFixed(1) + "K";
+          return sign + Math.round(a).toLocaleString("en-US");
+        }
+        function fmtPct(n) { return isNum(n) ? (Math.round(n * 10) / 10) + "%" : "—"; }
+        function toDate(v) {
+          if (v === null || v === undefined || v === "") return null;
+          var d = new Date(v);
+          return isNaN(d.getTime()) ? null : d;
+        }
+        function fmtTime(v) {
+          var d = toDate(v);
+          if (!d) return "—";
+          return d.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+        }
+        function fmtClock(v) {
+          var d = toDate(v);
+          if (!d) return "—";
+          return d.toLocaleTimeString("zh-CN", { hour12: false });
+        }
+        function fmtRelative(v) {
+          var d = toDate(v);
+          if (!d) return "—";
+          var sec = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+          if (sec < 5) return "刚刚";
+          if (sec < 60) return sec + " 秒前";
+          var min = Math.floor(sec / 60);
+          if (min < 60) return min + " 分钟前";
+          var hr = Math.floor(min / 60);
+          if (hr < 24) return hr + " 小时前";
+          var day = Math.floor(hr / 24);
+          if (day < 30) return day + " 天前";
+          return fmtTime(d);
+        }
+        function fmtDur(ms) {
+          if (!isNum(ms) || ms < 0) return "—";
+          var sec = Math.floor(ms / 1000);
+          var d = Math.floor(sec / 86400); sec -= d * 86400;
+          var hh = Math.floor(sec / 3600); sec -= hh * 3600;
+          var mm = Math.floor(sec / 60);
+          if (d > 0) return d + " 天 " + hh + " 小时";
+          if (hh > 0) return hh + " 小时 " + mm + " 分";
+          if (mm > 0) return mm + " 分 " + sec + " 秒";
+          return sec + " 秒";
+        }
+        function shortId(id) {
+          return typeof id === "string" && id.length > 10 ? id.slice(0, 8) : (id || "—");
+        }
+        function itemText(v) {
+          if (v === null || v === undefined) return "";
+          if (typeof v === "string") return v;
+          if (typeof v === "number" || typeof v === "boolean") return String(v);
+          try { return JSON.stringify(v); } catch (e) { return String(v); }
+        }
+        function truncate(text, max) {
+          text = String(text);
+          return text.length > max ? text.slice(0, max) + " …" : text;
+        }
+
+        function summarizeUnrecognized(up) {
+          if (Array.isArray(up)) return up.length ? up.length + " 项" : "无";
+          if (up && typeof up === "object") {
+            if (isNum(up.total)) return up.total > 0 ? up.total + " 项" : "无";
+            var keys = Object.keys(up).length;
+            return keys ? keys + " 项" : "无";
+          }
+          if (isNum(up)) return up > 0 ? up + " 项" : "无";
+          if (isText(up)) return up;
+          return "无";
+        }
+
+        function setPill(kind, text) {
+          pill.dataset.state = kind;
+          pillText.textContent = text;
+        }
+        function showBanner(text) {
+          if (!text) { banner.hidden = true; banner.textContent = ""; return; }
+          banner.hidden = false;
+          banner.textContent = text;
+        }
+        function addFact(container, label, value, opts) {
+          opts = opts || {};
+          var card = h("div", "fact" + (opts.tone ? " tone-" + opts.tone : ""));
+          var k = h("div", "k", label);
+          if (opts.labelTitle) k.title = String(opts.labelTitle);
+          card.appendChild(k);
+          var v = h("div", "v" + (opts.mono ? " mono" : "") + (opts.small ? " small" : ""), (value === null || value === undefined || value === "") ? "—" : String(value));
+          if (opts.title) v.title = String(opts.title);
+          card.appendChild(v);
+          if (opts.sub) {
+            var s = h("div", "s", opts.sub);
+            if (opts.subTitle) s.title = String(opts.subTitle);
+            card.appendChild(s);
+          }
+          container.appendChild(card);
+          return card;
+        }
+
+        function renderHeader(d) {
+          var s = d.snapshot || {};
+          hdrVersion.textContent = s.version ? "v" + s.version : "—";
+          if (s.running) setPill(s.ownedLane === false ? "warn" : "ok", s.ownedLane === false ? "运行中 · 其它通道" : "运行中");
+          else setPill("bad", "未运行");
+          updated.textContent = "更新于 " + fmtClock(d.collectedAt || new Date().toISOString());
+        }
+
+        function renderStatus(d) {
+          var c = clear($("facts"));
+          var s = d.snapshot || {};
+          var diag = s.diagnostics || {};
+          var health = d.health || {};
+          var status = d.status || {};
+
+          addFact(c, "代理状态", s.running ? "运行中" : "未运行", {
+            tone: s.running ? (s.ownedLane === false ? "warn" : "ok") : "bad",
+            sub: s.running ? (s.origin || "") : (diag.lastError ? "失败原因见下方故障卡片" : "未发现本地代理")
+          });
+          addFact(c, "代理地址", s.origin || "—", {
+            mono: true,
+            sub: "端口 " + (s.port === null || s.port === undefined ? "—" : s.port),
+            title: s.origin || ""
+          });
+          var commit = health.commit || status.commit || null;
+          addFact(c, "引擎版本", s.version ? "v" + s.version : "—", {
+            sub: commit ? "commit " + commit : "",
+            tone: status.stale === true ? "warn" : null
+          });
+          addFact(c, "进程 PID", s.pid === null || s.pid === undefined ? "—" : s.pid, {
+            mono: true,
+            sub: s.ownProcess ? "插件自身进程" : (s.pid ? "独立代理进程" : "—")
+          });
+          var startedAt = health.startedAt;
+          var uptime = isNum(startedAt) ? fmtDur(Date.now() - startedAt) : "—";
+          addFact(c, "运行时长", uptime, { sub: startedAt ? "启动于 " + fmtTime(startedAt) : "启动时间未知" });
+          addFact(c, "通道 Lane", s.lane || "—", {
+            tone: s.running && s.ownedLane === false ? "warn" : null,
+            sub: s.lane ? (s.ownedLane ? "PI-Desktop 自己的通道（pi）" : "其它宿主的通道（非 pi）") : "—"
+          });
+          addFact(c, "身份校验", s.running ? (s.identityVerified ? "已校验" : "未校验") : "—", {
+            tone: s.running && !s.identityVerified ? "warn" : null,
+            sub: isText(health.instanceId) ? "实例 " + shortId(health.instanceId) : "",
+            subTitle: isText(health.instanceId) ? health.instanceId : ""
+          });
+          var wd = health.watchdog;
+          addFact(c, "看门狗 Watchdog", wd ? (wd.armed ? "已布防" : "未布防") : "—", {
+            tone: wd && !wd.armed ? "warn" : null,
+            sub: wd ? "父进程 " + (wd.parentPid === undefined ? "—" : wd.parentPid) + (Array.isArray(wd.watchers) ? " · 监视 " + wd.watchers.length : "") : ""
+          });
+          addFact(c, "上游地址", health.upstream || "—", { mono: true, small: true });
+          addFact(c, "辅助代理 auxProxy", health.auxProxy || "无", {
+            mono: true,
+            small: true,
+            sub: health.auxProxySource ? "来源 " + health.auxProxySource : ""
+          });
+
+          var bt = health.blindTunnels !== undefined ? health.blindTunnels : (s.blindTunnels !== undefined ? s.blindTunnels : null);
+          var btTotal = typeof bt === "number" ? bt : (bt && isNum(bt.total) ? bt.total : 0);
+          var btHosts = bt && bt.hosts && typeof bt.hosts === "object" ? Object.keys(bt.hosts).length : 0;
+          addFact(c, "盲隧道 Blind tunnels", btTotal ? btTotal + " 个" : "无", {
+            tone: btTotal ? "warn" : null,
+            sub: btTotal ? "涉及 " + btHosts + " 个主机" : ""
+          });
+
+          var upText = summarizeUnrecognized(s.unrecognizedPaths);
+          addFact(c, "未识别路径", upText, { tone: upText !== "无" ? "warn" : null });
+
+          var asText, asTone, asSub;
+          if (!diag.autoStartEnabled) {
+            asText = "已关闭"; asTone = "warn"; asSub = diag.autoStartDisabledReason || "原因未知";
+          } else if (s.running) {
+            asText = "待命"; asTone = "ok"; asSub = "自动拉起正常 · 看门狗每 30 秒复查";
+          } else if (diag.autoStartInFlight) {
+            asText = "正在启动…"; asTone = "warn"; asSub = "阶段 " + (diag.autoStartStage || "—");
+          } else if (diag.lastError) {
+            asText = "失败"; asTone = "bad"; asSub = "已尝试 " + (diag.autoStartAttempts === undefined ? "—" : diag.autoStartAttempts) + " 次";
+          } else {
+            asText = "等待重试"; asTone = "warn"; asSub = "已尝试 " + (diag.autoStartAttempts === undefined ? "—" : diag.autoStartAttempts) + " 次";
+          }
+          addFact(c, "自动拉起 Auto-start", asText, { tone: asTone, sub: asSub, subTitle: diag.lastError || "" });
+
+          var compressCfg = d.config && d.config.compress;
+          var vm;
+          if (compressCfg && typeof compressCfg === "object" && "visibilityMarkers" in compressCfg) vm = compressCfg.visibilityMarkers;
+          var vmText = vm === undefined ? "默认（开启）" : (vm ? "开启 (true)" : "关闭 (false)");
+          addFact(c, "回执标记 visibilityMarkers", vmText, {
+            tone: vm === false ? "ok" : "warn",
+            sub: vm === false ? "回执不再写入会话历史" : "回执文本会写入历史，可能导致历史漂移与 DEAD refs"
+          });
+
+          $("statusHint").textContent = s.running ? "检查于 " + fmtClock(s.checkedAt) : "未发现运行中的本地代理";
+        }
+
+        function collectFaults(d) {
+          var s = d.snapshot || {};
+          var diag = s.diagnostics || {};
+          var status = d.status || {};
+          var overview = d.overview || {};
+          var logs = d.logs || {};
+          var list = [];
+          function push(tone, title, detail, meta) {
+            list.push({ tone: tone, title: title, detail: detail || "", meta: meta || "" });
+          }
+
+          if (!s.running) {
+            push("bad", "代理未运行",
+              diag.lastError || "未在环回地址发现运行中的 billion-context 代理。",
+              "自动拉起：" + (diag.autoStartEnabled
+                ? (diag.autoStartInFlight ? "正在启动" : "已启用，最近阶段 " + (diag.autoStartStage || "—"))
+                : "已关闭（" + (diag.autoStartDisabledReason || "未知") + "）"));
+          } else if (s.ownedLane === false) {
+            push("warn", "当前代理属于其它通道", "lane=" + (s.lane || "—") + "（PI-Desktop 自己的通道是 pi）。", s.origin || "");
+          }
+          if (diag.lastError) {
+            push("bad", "自动拉起最近错误", diag.lastError,
+              "尝试次数 " + (diag.autoStartAttempts === undefined ? "—" : diag.autoStartAttempts) + " · 最近尝试 " + fmtTime(diag.lastAttemptAt));
+          }
+          if (diag.autoStartEnabled === false) {
+            push(s.running ? "info" : "bad", "自动拉起已关闭", diag.autoStartDisabledReason || "原因未知", "");
+          }
+          if (!diag.biliRoot) {
+            push("bad", "找不到 billion-context 引擎", "未找到 dist/index.js（内置 vendor 或本机安装）。", diag.bundledRoot || "");
+          } else if (diag.bundledRootExists === false) {
+            push("warn", "插件内置引擎缺失", "内置目录没有 dist/index.js：" + (diag.bundledRoot || ""), "");
+          }
+          var adapter = diag.adapterState;
+          if (adapter && adapter.ok === false) {
+            push("bad", "扩展加载失败", adapter.error || adapter.code || itemText(adapter), adapter.path || "");
+          }
+          if (status.stale === true) {
+            push("warn", "引擎版本落后", "运行中 v" + (s.version || "?") + "，磁盘版本 " + (status.diskVersion || "?") + "。", "可重启代理加载新版本。");
+          }
+          if (status.updateReady) push("info", "有新版本等待更新", itemText(status.updateReady), "");
+          if (status.advisory) push("warn", "上游建议", itemText(status.advisory), "");
+
+          var shadow = status.snapshotShadow;
+          if (shadow && isNum(shadow.errors) && shadow.errors > 0) {
+            var worst = shadow.worst || {};
+            var lastErrs = asArray(worst.lastErrors).map(itemText).filter(Boolean).join("; ");
+            push("warn", "快照阴影不一致（snapshot-shadow）",
+              "errors=" + shadow.errors + " · worst=" + shortId(worst.sessionId) + (lastErrs ? " · " + lastErrs : ""),
+              "enabled=" + shadow.enabled + " · watching=" + (shadow.watching === undefined ? "—" : shadow.watching));
+          }
+
+          asArray(overview.alerts).forEach(function (a) { push("warn", "代理告警 alerts", itemText(a), ""); });
+          asArray(overview.pluginAdvisories).forEach(function (a) { push("warn", "插件建议 pluginAdvisories", itemText(a), ""); });
+          asArray(overview.hostPluginNotices).forEach(function (a) { push("info", "宿主插件通知 hostPluginNotices", itemText(a), ""); });
+          asArray(overview.notices).forEach(function (a) { push("info", "通知 notices", itemText(a), ""); });
+
+          var conflicts = status.conflicts || null;
+          if (conflicts && ((conflicts.events || 0) > 0 || (conflicts.sessions || 0) > 0)) {
+            var kinds = conflicts.kinds && typeof conflicts.kinds === "object"
+              ? Object.keys(conflicts.kinds).map(function (k) { return k + "×" + conflicts.kinds[k]; }).join(", ")
+              : "";
+            var latest = asArray(conflicts.latest).map(function (e) {
+              return "[" + fmtClock(e.at) + "] " + (e.kind || "?") + " · " + shortId(e.sessionId) + (e.detail ? " · " + e.detail : "");
+            }).join("\n");
+            push("warn",
+              "压缩冲突 " + (conflicts.events || 0) + " 起 / " + (conflicts.sessions || 0) + " 个会话",
+              "类型：" + (kinds || "—") + (latest ? "\n最近：" + latest : ""),
+              "活跃 " + (conflicts.active === undefined ? "—" : conflicts.active) + " · 历史 " + (conflicts.historical === undefined ? "—" : conflicts.historical) + " · 最近 " + fmtTime(conflicts.lastAt));
+          }
+
+          var storage = status.storage;
+          if (storage) {
+            if (storage.degraded) {
+              push("bad", "存储降级", "requested=" + (storage.requested || "—") + " effective=" + (storage.effective || "—") + (storage.reason ? " · " + itemText(storage.reason) : ""), "");
+            }
+            if (storage.integrity && storage.integrity.ok === false) push("bad", "存储完整性校验失败", itemText(storage.integrity), "");
+            if (storage.sidecarLastError) push("warn", "存储 Sidecar 错误", itemText(storage.sidecarLastError), "");
+            if (storage.splitBrain) push("bad", "存储脑裂", itemText(storage.splitBrain), "");
+            if (isNum(storage.frozenEnvelopeSessions) && storage.frozenEnvelopeSessions > 0) {
+              push("warn", "冻结信封会话 " + storage.frozenEnvelopeSessions + " 个", itemText(storage.frozenEnvelopeDetails), "");
+            }
+            if (isNum(storage.verifyDrift) && storage.verifyDrift > 0) push("warn", "存储校验漂移 " + storage.verifyDrift, "", "");
+            if (isNum(storage.driftedSessions) && storage.driftedSessions > 0) push("warn", "存储漂移会话 " + storage.driftedSessions + " 个", "", "");
+            if (isNum(storage.ingestFailures) && storage.ingestFailures > 0) push("warn", "存储入库失败 " + storage.ingestFailures + " 次", "", "");
+            if (isNum(storage.cooldownRemainingMs) && storage.cooldownRemainingMs > 0) push("info", "存储冷却中", "剩余 " + fmtDur(storage.cooldownRemainingMs), "");
+          }
+
+          var bt = (d.health && d.health.blindTunnels) || s.blindTunnels || null;
+          var btTotal = typeof bt === "number" ? bt : (bt && isNum(bt.total) ? bt.total : 0);
+          if (btTotal > 0) push("warn", "存在盲隧道 " + btTotal + " 个", bt && bt.hosts ? itemText(bt.hosts) : "", "");
+          var up = s.unrecognizedPaths;
+          var upText = summarizeUnrecognized(up);
+          if (upText !== "无") push("warn", "存在未识别路径 " + upText, itemText(up), "");
+
+          asArray(d.sessions && d.sessions.items).forEach(function (it) {
+            if (isNum(it.coverageLostFolds) && it.coverageLostFolds > 0) {
+              push("warn", "会话 " + shortId(it.id) + " 覆盖丢失 " + it.coverageLostFolds + " 次折叠", it.title || "", "lastSeen " + fmtTime(it.lastSeen));
+            }
+          });
+
+          if ((logs.errorTotal || 0) > 0) {
+            var errLines = asArray(logs.errors);
+            var lastErr = errLines.length ? errLines[errLines.length - 1] : "";
+            push("warn", "日志中有 " + logs.errorTotal + " 条 error",
+              "详见下方“错误日志”。" + (lastErr ? "\n最新：" + truncate(lastErr, 400) : ""),
+              logs.source === "local-file" ? "来自 bili.log 文件尾部" : "来自代理日志保留窗口");
+          }
+          if ((logs.warnTotal || 0) > 0) {
+            push("info", "日志中有 " + logs.warnTotal + " 条 warn",
+              "详见下方“警告日志”（显示最近 " + asArray(logs.warnings).length + " 条）。",
+              logs.source === "local-file" ? "来自 bili.log 文件尾部" : "来自代理日志保留窗口");
+          }
+
+          var rank = { bad: 0, warn: 1, info: 2, ok: 3 };
+          list.sort(function (a, b) { return (rank[a.tone] === undefined ? 9 : rank[a.tone]) - (rank[b.tone] === undefined ? 9 : rank[b.tone]); });
+          if (list.length === 0) {
+            list.push({ tone: "ok", title: "未发现故障或告警", detail: "代理、冲突、存储、快照与日志检查均正常。", meta: "" });
+          }
+          return list;
+        }
+
+        function renderFaults(d) {
+          var list = collectFaults(d);
+          var grid = clear($("faults"));
+          var worst = "ok";
+          var problemCount = 0;
+          var labels = { bad: "故障", warn: "警告", info: "提示", ok: "正常" };
+          list.forEach(function (f) {
+            if (f.tone === "bad") { worst = "bad"; problemCount++; }
+            else if (f.tone === "warn") { if (worst !== "bad") worst = "warn"; problemCount++; }
+            else if (f.tone === "info") { if (worst === "ok") worst = "warn"; }
+            var card = h("div", "fault tone-" + f.tone);
+            var head = h("div", "fault-head");
+            head.appendChild(h("div", "fault-title", f.title));
+            head.appendChild(h("span", "fault-tag", labels[f.tone] || f.tone));
+            card.appendChild(head);
+            if (f.detail) card.appendChild(h("div", "fault-detail", f.detail));
+            if (f.meta) card.appendChild(h("div", "fault-meta", f.meta));
+            grid.appendChild(card);
+          });
+          var badge = $("faultCount");
+          badge.textContent = String(problemCount);
+          badge.dataset.tone = worst;
+        }
+
+        function renderLogLines(container, lines, kind, emptyText) {
+          clear(container);
+          if (!lines.length) {
+            container.appendChild(h("div", "log-empty", emptyText));
+            return;
+          }
+          for (var i = lines.length - 1; i >= 0; i--) {
+            container.appendChild(h("div", "log-line lv-" + kind, lines[i]));
+          }
+        }
+
+        function renderLogs(d) {
+          var logs = d.logs || {};
+          var errs = asArray(logs.errors);
+          var warns = asArray(logs.warnings);
+          $("errBadge").textContent = String(isNum(logs.errorTotal) ? logs.errorTotal : errs.length);
+          $("warnBadge").textContent = String(isNum(logs.warnTotal) ? logs.warnTotal : warns.length);
+          $("errMeta").textContent = "显示最近 " + errs.length + " 条";
+          $("warnMeta").textContent = "显示最近 " + warns.length + " 条";
+          $("logMeta").textContent = logs.source === "local-file"
+            ? "代理未运行：读取 bili.log 文件尾部（新→旧）"
+            : (logs.source === "proxy" ? "来自代理 /__bili/logs 保留窗口（新→旧）" : "暂无日志来源");
+          renderLogLines($("errLog"), errs, "error", "没有 error 日志");
+          renderLogLines($("warnLog"), warns, "warn", "没有 warn 日志");
+        }
+
+        function renderOverview(d) {
+          var facts = clear($("overviewFacts"));
+          var sum = d.overview && d.overview.summary;
+          var emptyEl = $("overviewEmpty");
+          $("overviewHint").textContent = sum ? "来源 /__bili/overview" : "";
+          if (!d.snapshot || !d.snapshot.running || !sum) {
+            facts.hidden = true;
+            emptyEl.hidden = false;
+            emptyEl.textContent = d.snapshot && d.snapshot.running ? "代理未返回总览数据。" : "代理未运行，暂无总览数据。";
+            return;
+          }
+          facts.hidden = false;
+          emptyEl.hidden = true;
+
+          addFact(facts, "累计会话 / 活跃", fmtInt(sum.sessions) + " / " + fmtInt(sum.live));
+          addFact(facts, "累计请求", fmtInt(sum.requests));
+          addFact(facts, "折叠次数 / 活跃块", fmtInt(sum.foldsTotal) + " / " + fmtInt(sum.blocks));
+          addFact(facts, "缓存命中率", fmtPct(sum.hitPct), {
+            tone: isNum(sum.hitPct) ? (sum.hitPct >= 80 ? "ok" : sum.hitPct >= 50 ? "warn" : "bad") : null
+          });
+          addFact(facts, "输入 token", fmtCompact(sum.inputTokens), { sub: fmtInt(sum.inputTokens) + " tok" });
+          addFact(facts, "缓存读取 token", fmtCompact(sum.cachedTokens), { sub: fmtInt(sum.cachedTokens) + " tok" });
+          addFact(facts, "输出 token", fmtCompact(sum.outputTokens), { sub: fmtInt(sum.outputTokens) + " tok" });
+          addFact(facts, "已节省 token", fmtCompact(sum.tokensSaved), {
+            tone: isNum(sum.tokensSaved) && sum.tokensSaved > 0 ? "ok" : null,
+            sub: fmtInt(sum.tokensSaved) + " tok"
+          });
+          addFact(facts, "净节省 token", fmtCompact(sum.netSavedTotal), {
+            tone: isNum(sum.netSavedTotal) ? (sum.netSavedTotal > 0 ? "ok" : "bad") : null,
+            sub: fmtInt(sum.netSavedTotal) + " tok"
+          });
+          addFact(facts, "毛节省 token", fmtCompact(sum.grossSavedTotal), { sub: fmtInt(sum.grossSavedTotal) + " tok" });
+          addFact(facts, "折叠回放成本 token", fmtCompact(sum.repayTotal), { sub: "摘要成本 " + fmtCompact(sum.summaryCostTotal) });
+          addFact(facts, "覆盖丢失折叠", fmtInt(sum.coverageLostFoldTotal), {
+            tone: isNum(sum.coverageLostFoldTotal) && sum.coverageLostFoldTotal > 0 ? "warn" : null,
+            sub: "冻结 " + fmtCompact(sum.coverageLostFrozenTotal) + " tok"
+          });
+          addFact(facts, "总成本 USD", "$" + (isNum(sum.costUsdTotal) ? sum.costUsdTotal.toFixed(2) : "—"), {
+            sub: "估算节省 $" + (isNum(sum.savedUsdTotal) ? sum.savedUsdTotal.toFixed(2) : "—")
+          });
+        }
+
+        function buildSessionRow(it) {
+          var tr = h("tr");
+
+          var stCell = h("td");
+          var st = h("div", "state");
+          st.appendChild(h("span", "sdot" + (it.live === true ? " live" : "")));
+          st.appendChild(h("span", "", it.live === true ? "活跃" : it.live === false ? "空闲" : "—"));
+          stCell.appendChild(st);
+          if (it.restored) stCell.appendChild(h("span", "mini-tag", "已恢复"));
+          tr.appendChild(stCell);
+
+          var titleCell = h("td");
+          var title = it.title || it.id || "—";
+          var tEl = h("div", "s-title", title);
+          tEl.title = title;
+          titleCell.appendChild(tEl);
+          var subParts = [shortId(it.id)];
+          if (it.upstreamOrigin) subParts.push(it.upstreamOrigin);
+          var subEl = h("div", "s-sub", subParts.join(" · "));
+          subEl.title = (it.id || "") + (it.upstreamOrigin ? " → " + it.upstreamOrigin : "");
+          titleCell.appendChild(subEl);
+          tr.appendChild(titleCell);
+
+          var modelCell = h("td");
+          modelCell.appendChild(h("div", "", it.model || "—"));
+          modelCell.appendChild(h("div", "cell-sub", it.protocol || "—"));
+          tr.appendChild(modelCell);
+
+          tr.appendChild(h("td", "num", fmtInt(it.requests)));
+
+          var ctxCell = h("td");
+          if (isNum(it.contextTokens)) {
+            var ctxRatio = isNum(it.contextWindow) && it.contextWindow > 0 ? (it.contextTokens / it.contextWindow) * 100 : null;
+            if (ctxRatio !== null) {
+              var cw = h("div", "bar-wrap");
+              var cb = h("div", "bar" + (ctxRatio >= 95 ? " bad" : ""));
+              var cf = h("i");
+              cf.style.width = Math.max(0, Math.min(100, ctxRatio)) + "%";
+              cb.appendChild(cf);
+              cw.appendChild(cb);
+              cw.appendChild(h("span", "bar-num", fmtCompact(it.contextTokens) + " / " + fmtCompact(it.contextWindow)));
+              cw.title = fmtInt(it.contextTokens) + " / " + fmtInt(it.contextWindow) + " tok (" + fmtPct(ctxRatio) + ")";
+              ctxCell.appendChild(cw);
+            } else {
+              ctxCell.appendChild(h("div", "", fmtCompact(it.contextTokens) + " tok"));
+            }
+          } else {
+            ctxCell.appendChild(h("div", "", "—"));
+          }
+          tr.appendChild(ctxCell);
+
+          var blocksCell = h("td", "num");
+          blocksCell.appendChild(h("div", "", fmtInt(it.blocks)));
+          if (isNum(it.coverageLostFolds) && it.coverageLostFolds > 0) {
+            blocksCell.appendChild(h("div", "cell-sub", "丢失 " + it.coverageLostFolds));
+          }
+          tr.appendChild(blocksCell);
+
+          var cacheCell = h("td");
+          if (isNum(it.cacheHitPct)) {
+            var hw = h("div", "bar-wrap");
+            var hb = h("div", "bar " + (it.cacheHitPct >= 80 ? "ok" : it.cacheHitPct >= 50 ? "warn" : "bad"));
+            var hf = h("i");
+            hf.style.width = Math.max(0, Math.min(100, it.cacheHitPct)) + "%";
+            hb.appendChild(hf);
+            hw.appendChild(hb);
+            hw.appendChild(h("span", "bar-num", fmtPct(it.cacheHitPct)));
+            cacheCell.appendChild(hw);
+          } else {
+            cacheCell.appendChild(h("div", "", "—"));
+          }
+          tr.appendChild(cacheCell);
+
+          var tokCell = h("td");
+          tokCell.appendChild(h("div", "two", "入 " + fmtCompact(it.inputTokens)));
+          tokCell.appendChild(h("div", "two dim", "缓 " + fmtCompact(it.cachedTokens) + " · 出 " + fmtCompact(it.outputTokens)));
+          tokCell.title = "输入 " + fmtInt(it.inputTokens) + " / 缓存 " + fmtInt(it.cachedTokens) + " / 输出 " + fmtInt(it.outputTokens);
+          tr.appendChild(tokCell);
+
+          var savedCell = h("td", "num", fmtCompact(it.tokensSaved));
+          if (isNum(it.tokensSaved)) savedCell.title = fmtInt(it.tokensSaved) + " tok";
+          tr.appendChild(savedCell);
+
+          var seenCell = h("td");
+          var seenEl = h("div", "", fmtRelative(it.lastSeen));
+          seenEl.title = fmtTime(it.lastSeen);
+          seenCell.appendChild(seenEl);
+          tr.appendChild(seenCell);
+
+          return tr;
+        }
+
+        function renderSessions(d) {
+          var body = clear($("sessionsBody"));
+          var wrap = $("sessionsWrap");
+          var emptyEl = $("sessionsEmpty");
+          var meta = $("sessionsMeta");
+          var items = asArray(d.sessions && d.sessions.items);
+
+          if (!d.snapshot || !d.snapshot.running) {
+            wrap.hidden = true;
+            emptyEl.hidden = false;
+            emptyEl.textContent = "代理未运行，暂无会话数据。";
+            meta.textContent = "";
+            return;
+          }
+          wrap.hidden = false;
+          meta.textContent = "显示最近 " + items.length + " 个 / 共 " + (d.sessions && d.sessions.total !== undefined ? d.sessions.total : items.length) + " 个会话（按最近活动）";
+          if (items.length === 0) {
+            emptyEl.hidden = false;
+            emptyEl.textContent = "暂无会话数据。";
+            return;
+          }
+          emptyEl.hidden = true;
+          items.forEach(function (it) { body.appendChild(buildSessionRow(it)); });
+        }
+
+        function renderEngine(d) {
+          var c = clear($("engineFacts"));
+          var s = d.snapshot || {};
+          var diag = s.diagnostics || {};
+          var status = d.status || {};
+          var adapter = diag.adapterState;
+
+          addFact(c, "引擎根目录", diag.biliRoot || "未找到", {
+            mono: true,
+            small: true,
+            tone: diag.biliRoot ? null : "bad",
+            sub: diag.bundledRootExists ? "内置 vendor 可用" : "内置 vendor 缺失",
+            subTitle: diag.bundledRoot || "",
+            title: diag.biliRoot || ""
+          });
+
+          var node = diag.node;
+          var nodeText = "尚未启动过";
+          var nodeSub = "";
+          if (isText(node)) {
+            nodeText = node;
+          } else if (node && typeof node === "object") {
+            nodeText = node.command || "—";
+            nodeSub = (node.source || "runtime") + (node.version ? " · " + node.version : "");
+          }
+          addFact(c, "Node 运行时", nodeText, { mono: true, small: true, sub: nodeSub, title: itemText(node) });
+
+          addFact(c, "启动入口", diag.entry || "—", { mono: true, small: true, title: diag.entry || "" });
+
+          var adapterText = "未加载";
+          var adapterSub = "等待扩展首次加载";
+          var adapterTone = null;
+          if (adapter) {
+            if (adapter.ok) {
+              adapterText = "正常 v" + (adapter.version || "?");
+              adapterSub = (adapter.mode || "—") + (adapter.retries ? " · 重试 " + adapter.retries : "");
+              adapterTone = "ok";
+            } else {
+              adapterText = "失败";
+              adapterSub = adapter.code || adapter.error || "unknown";
+              adapterTone = "bad";
+            }
+          }
+          addFact(c, "扩展加载 Adapter", adapterText, { tone: adapterTone, sub: adapterSub });
+
+          addFact(c, "自动拉起阶段", diag.autoStartStage || "—", {
+            sub: "上次尝试 " + fmtTime(diag.lastAttemptAt) + " · 上次成功 " + fmtTime(diag.lastSuccessAt)
+          });
+          addFact(c, "插件启动日志", diag.logPath || "—", { mono: true, small: true, title: diag.logPath || "" });
+          addFact(c, "代理日志 bili.log", diag.biliLogPath || "—", { mono: true, small: true, title: diag.biliLogPath || "" });
+          addFact(c, "桥接状态文件", diag.bridgeStateFile || "（宿主未提供 PI_DESKTOP_DATA_DIR）", { mono: true, small: true, title: diag.bridgeStateFile || "" });
+
+          var storage = status.storage;
+          addFact(c, "存储 Storage", storage ? (storage.effective || "—") : "—", {
+            tone: storage && storage.degraded ? "bad" : null,
+            sub: storage
+              ? "请求 " + (storage.requested || "—") + " · 引擎 " + ((storage.engine && storage.engine.name) || "—") + " · 完整性 " + (storage.integrity && storage.integrity.ok === false ? "异常" : "正常")
+              : ""
+          });
+
+          addFact(c, "压缩配置 compress", d.config && d.config.compress ? itemText(d.config.compress) : "（未设置，使用默认）", {
+            mono: true,
+            small: true,
+            tone: d.config && d.config.compress && d.config.compress.visibilityMarkers === false ? "ok" : null
+          });
+          addFact(c, "配置路径", d.config && d.config.path ? d.config.path : "—", {
+            mono: true,
+            small: true,
+            title: d.config && d.config.raw ? truncate(d.config.raw, 600) : ""
+          });
+          addFact(c, "上游代理模式", d.config && d.config.upstreamProxyMode ? d.config.upstreamProxyMode : "—", {
+            sub: d.config ? "upstreamProxy " + itemText(d.config.upstreamProxy) : ""
+          });
+
+          $("diagJson").textContent = JSON.stringify({
+            checkedAt: s.checkedAt || null,
+            collectedAt: d.collectedAt || null,
+            health: d.health || null,
+            diagnostics: diag
+          }, null, 2);
+          $("statusJson").textContent = d.status ? JSON.stringify(d.status, null, 2) : "（代理未运行，无状态数据）";
+          $("configJson").textContent = d.config ? JSON.stringify(d.config, null, 2) : "（无配置数据）";
+        }
+
+        function render(data) {
+          state.data = data;
+          renderHeader(data);
+          renderStatus(data);
+          renderFaults(data);
+          renderLogs(data);
+          renderOverview(data);
+          renderSessions(data);
+          renderEngine(data);
+          updated.textContent = "更新于 " + fmtClock(data.collectedAt || new Date().toISOString());
+        }
+
+        function portPayload() {
+          var typed = Number(portInput.value);
+          return Number.isInteger(typed) && typed > 0 && typed <= 65535 ? { port: typed } : {};
+        }
+
+        async function fetchPanel() {
+          if (!bridge || typeof bridge.invoke !== "function") {
+            throw new Error("插件面板桥接不可用（window.pluginBridge 缺失）");
+          }
+          var data = await bridge.invoke("panel", portPayload());
+          if (!data || !data.snapshot) throw new Error("面板接口返回为空");
+          return data;
+        }
+
+        async function refresh() {
+          if (state.busy) return;
+          state.busy = true;
+          refreshBtn.disabled = true;
+          startBtn.disabled = true;
+          copyBtn.disabled = true;
+          refreshBtn.textContent = "刷新中…";
+          try {
+            var data = await fetchPanel();
+            render(data);
+            showBanner("");
+          } catch (error) {
+            showBanner("读取状态失败：" + msg(error));
+          } finally {
+            state.busy = false;
+            refreshBtn.disabled = false;
+            startBtn.disabled = false;
+            copyBtn.disabled = false;
+            refreshBtn.textContent = "刷新";
+          }
+        }
+
+        async function startProxy() {
+          if (state.busy) return;
+          state.busy = true;
+          refreshBtn.disabled = true;
+          startBtn.disabled = true;
+          copyBtn.disabled = true;
+          startBtn.textContent = "启动中…";
+          showBanner("");
+          try {
+            if (!bridge || typeof bridge.invoke !== "function") {
+              throw new Error("插件面板桥接不可用（window.pluginBridge 缺失）");
+            }
+            var snap = await bridge.invoke("start", portPayload());
+            var data = await fetchPanel();
+            render(data);
+            if (!data.snapshot || !data.snapshot.running) {
+              var last = (data.snapshot && data.snapshot.diagnostics && data.snapshot.diagnostics.lastError)
+                || (snap && snap.diagnostics && snap.diagnostics.lastError)
+                || "代理未在限定时间内就绪";
+              showBanner("启动失败：" + last);
+            }
+          } catch (error) {
+            showBanner("启动失败：" + msg(error));
+          } finally {
+            state.busy = false;
+            refreshBtn.disabled = false;
+            startBtn.disabled = false;
+            copyBtn.disabled = false;
+            refreshBtn.textContent = "刷新";
+            startBtn.textContent = "启动 / 重试代理";
+          }
+        }
+
+        async function copyDiag() {
+          if (!state.data) {
+            showBanner("暂无数据可复制，请先刷新。");
+            return;
+          }
+          var text = JSON.stringify(state.data, null, 2);
+          var ok = false;
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(text);
+              ok = true;
+            }
+          } catch (e) { ok = false; }
+          if (!ok) {
+            try {
+              var ta = document.createElement("textarea");
+              ta.value = text;
+              ta.setAttribute("readonly", "");
+              ta.style.position = "fixed";
+              ta.style.top = "-1000px";
+              ta.style.opacity = "0";
+              document.body.appendChild(ta);
+              ta.select();
+              ok = document.execCommand("copy");
+              ta.remove();
+            } catch (e) { ok = false; }
+          }
+          if (ok) {
+            copyBtn.textContent = "已复制";
+            setTimeout(function () { copyBtn.textContent = "复制诊断"; }, 1500);
+          } else {
+            showBanner("复制失败：当前环境不允许访问剪贴板。");
+          }
+        }
+
+        refreshBtn.addEventListener("click", refresh);
+        startBtn.addEventListener("click", startProxy);
+        copyBtn.addEventListener("click", copyDiag);
+        portInput.addEventListener("keydown", function (event) {
+          if (event.key === "Enter") refresh();
+        });
+
+        refresh();
+        setInterval(function () { if (!document.hidden) refresh(); }, 15000);
+      })();
+    </script>
+  </body>
+</html>
