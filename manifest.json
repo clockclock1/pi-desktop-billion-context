@@ -1,0 +1,69 @@
+{
+    "schemaVersion":  1,
+    "id":  "io.github.clockclock1.billion-context",
+    "name":  "Billion Context",
+    "version":  "0.2.4",
+    "license":  "MIT",
+    "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles upstream billion-context (v0.1.219) and runs its pi-native extension in proxy mode so compression stays on the request path.",
+    "author":  "clockclock1 (PI-Desktop port); upstream billion-context by ranxianglei",
+    "homepage":  "https://github.com/clockclock1/pi-desktop-billion-context",
+    "repository":  "https://github.com/clockclock1/pi-desktop-billion-context",
+    "i18n":  {
+                 "zh-CN":  {
+                              "description":  "基于 ranxianglei/billion-context（MIT）的 PI-Desktop 适配：通过 billion-context 本地代理压缩长会话的上下文，单轮 token 更少，小窗口下压缩质量也高，单会话可覆盖数十亿 token。插件内置上游 billion-context（v0.1.219），以代理模式运行上游的 pi 原生扩展，确保压缩作用在请求路径上。",
+                               "name":  "Billion Context 上下文压缩",
+                               "safetyNotes":  "作为受信任的 Agent 扩展在插件沙箱外运行，可读取当前会话；会拉起并管理本地 billion-context 代理进程（优先使用 PI-Desktop 的 pi 通道），注册设置面板，并可从面板重启本地代理。插件本身不发起网络请求。"
+                           },
+                 "en":  {
+                           "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles upstream billion-context (v0.1.219) and runs its pi-native extension in proxy mode so compression stays on the request path.",
+                            "name":  "Billion Context",
+                            "safetyNotes":  "Runs as a trusted Agent extension outside the plugin sandbox and reads the active session; it manages a local billion-context proxy process (prefers the PI-Desktop pi lane), registers a settings panel and may restart the local proxy from the panel. No network requests are made by the plugin itself."
+                        }
+             },
+    "main":  "main.js",
+    "enabledByDefault":  true,
+    "ui":  {
+               "title":  {
+                             "zh-CN":  "上下文压缩",
+                             "en":  "Billion Context"
+                         },
+               "width":  860,
+               "panel":  "views/index.html",
+               "height":  720,
+               "resizable":  true
+           },
+    "contributes":  {
+                        "settings":  [
+                                         {
+                                             "default":  0,
+                                             "description":  "留空自动发现：插件会读取 billion-context 自己记录的实例（~/.local/state/billion-context）并优先选 PI-Desktop 的 pi 通道。只在排障时填固定端口。",
+                                             "type":  "number",
+                                             "key":  "proxyPort",
+                                             "title":  "代理端口（可选）/ Proxy port (optional)",
+                                             "scope":  "plugin"
+                                         },
+                                         {
+                                             "default":  true,
+                                             "description":  "默认开启：插件加载时与每 30 秒看门狗都会在代理未运行时尝试拉起（找不到本地 Node 时退回 PI-Desktop 自带的 Electron 运行时），失败原因显示在面板。设为关闭只做只读探测。",
+                                             "type":  "boolean",
+                                             "key":  "autoStart",
+                                             "title":  "自动拉起代理 / Auto-start proxy",
+                                             "scope":  "plugin"
+                                         }
+                                     ],
+                        "agentExtensions":  [
+                                                "extension/billion-context.ext.mjs"
+                                            ]
+                    },
+    "permissions":  [
+                        "agent.extension",
+                        "agent.tool.register",
+                        "ui.panel"
+                    ],
+    "engines":  {
+                    "piDesktop":  "\u003e=0.22.0"
+                },
+    "activationEvents":  [
+                             "onStartup"
+                         ]
+}
