@@ -585,6 +585,17 @@ function readAdapterState() {
   }
 }
 
+/** Read the extension's compaction-guard breadcrumb, if it exists. */
+function readCompactionGuardState() {
+  const dir = pluginDataDir();
+  if (!dir) return null;
+  try {
+    return JSON.parse(readFileSync(path.join(dir, "compaction-guard-state.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** Persist a small breadcrumb next to adapter-state.json (never throws). */
 function writeAutoStartState(extra = {}) {
   try {
@@ -866,6 +877,7 @@ function buildDiagnostics() {
     biliLogPath: path.join(stateDir(), "bili.log"),
     logTail: autoStart.lastError ? tailFile(autoStart.logPath ?? autoStartLogPath()) : null,
     adapterState: readAdapterState(),
+    compactionGuard: readCompactionGuardState(),
     bridgeStateFile: pluginDataDir() ? path.join(pluginDataDir(), "autostart-state.json") : null,
   };
 }
@@ -1110,6 +1122,11 @@ async function runStatusTool(args) {
     !snapshot.running && diag.autoStartAttempts ? `auto-start attempts: ${diag.autoStartAttempts}` : null,
     !snapshot.running && diag.lastError ? `auto-start last error: ${diag.lastError}` : null,
     !snapshot.running && diag.logPath ? `log: ${diag.logPath}` : null,
+    diag.compactionGuard
+      ? `compaction guard: ${diag.compactionGuard.enabled === false ? "disabled" : "active"} (nativeCompact=${diag.compactionGuard.virtualWindowActive ? `suppressed ${diag.compactionGuard.realContextWindow ?? "?"}->${diag.compactionGuard.virtualContextWindow ?? "?"}` : diag.compactionGuard.disableNativeCompact === false ? "guard-only" : "standby"}, cancels=${diag.compactionGuard.cancelsAllowed ?? 0}, yields=${diag.compactionGuard.yieldsTriggered ?? 0}, nativeCompactions=${diag.compactionGuard.nativeCompactionsObserved ?? 0}${diag.compactionGuard.lastDecision?.reason ? `, last=${diag.compactionGuard.lastDecision.action}:${diag.compactionGuard.lastDecision.reason}` : ""})`
+      : diag.adapterState?.compactionGuard
+        ? `compaction guard: ${diag.adapterState.compactionGuard.enabled === false ? "disabled" : "active"} (nativeCompact=${diag.adapterState.compactionGuard.disableNativeCompact === false ? "guard-only" : "suppressed"}, yieldRatio=${diag.adapterState.compactionGuard.yieldRatio})`
+        : null,
     "",
     summarize(snapshot),
   ].filter((line) => line !== null);
@@ -1225,6 +1242,7 @@ module.exports = {
     probe,
     collectPanel,
     ensureQuietReceiptConfig,
+    readCompactionGuardState,
     buildDiagnostics,
     autoStartLogPath,
     stopWatchdog,

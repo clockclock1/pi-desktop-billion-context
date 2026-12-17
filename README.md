@@ -8,7 +8,7 @@
 - 上游许可证：[MIT License（含产品出处标注附加条款）](LICENSE)
 - 上游原始 README：保留在 [`README.upstream.md`](README.upstream.md)（其余上游多语言 README、源码与文档均保留）
 - PI-Desktop 插件 ID：`io.github.clockclock1.billion-context`
-- 当前插件版本：`0.2.4`
+- 当前插件版本：`0.2.5`
 - 内置上游内核版本：`billion-context v0.1.219`
 
 ## 这个 fork 做了什么
@@ -19,7 +19,7 @@
 | --- | --- |
 | `manifest.json` | PI-Desktop 插件清单：插件 ID、版本、面板入口、权限与设置项（`proxyPort`、`autoStart`） |
 | `main.js` | 插件进程：发现/拉起本地 billion-context 代理与 `pi` 通道、健康检查、看门狗、日志与诊断汇总、`billion_context_status` Agent 工具、设置面板调用、面板“启动 / 重试代理” |
-| `extension/billion-context.ext.mjs` | PI-Desktop Agent 扩展入口：以静态导入方式加载内置上游 `pi-native` 扩展，支持 `spawn`（默认代理模式）、`attach`、`inline`、`disabled` |
+| `extension/billion-context.ext.mjs` | PI-Desktop Agent 扩展入口：以静态导入方式加载内置上游 `pi-native` 扩展，支持 `spawn`（默认代理模式）、`attach`、`inline`、`disabled`；同时包裹多层 compaction 死锁保护，防止代理模式下本地历史增长到硬上限时触发 `CONTEXT_COMPACTION_FAILED` |
 | `extension/proxy-env.mjs` | 在加载上游扩展前设置 `BILI_PI_INLINE` 等环境变量，确保默认走代理模式并保持压缩在请求路径上 |
 | `views/index.html` | 完整设置面板：运行状态、代理通道/端口/PID、故障与告警、错误/警告日志、压缩与缓存总览、最近会话、引擎与配置诊断、原始诊断 JSON |
 | `vendor/billion-context/` | 插件内置的上游 billion-context `v0.1.219` 运行时（`dist/`、`package.json`、`LICENSE`） |
@@ -29,6 +29,7 @@
 - 自动发现本机 billion-context 实例（读取 `~/.local/state/billion-context/instances` 与 `port-zone.json`），优先使用 PI-Desktop 的 `pi` 通道，不写死端口。
 - 插件加载时以及看门狗会检查代理是否运行；未运行时自动尝试拉起（可关闭 `autoStart` 只做只读探测）。
 - 自动将本地配置中的压缩可见性标记设为安静模式，减少 ACP 回执/压缩标记重复刷屏导致的干扰。
+- 扩展内置多层 compaction 死锁保护（compaction guard）：按上下文预算提前 yield、保留 headroom、保护 overflow、检测取消循环与代理健康、同步代理压缩边界，并将状态写入 `compaction-guard-state.json`；`billion_context_status` 与诊断数据会显示守卫状态。
 - 面板展示完整运行信息与故障诊断，并支持复制完整诊断 JSON、手动启动/重试代理。
 - 注册 `billion_context_status` 工具，让 Agent 可查询压缩/代理状态。
 
@@ -62,7 +63,7 @@
 - 插件清单与适配文件都在本仓库根目录（PI-Desktop 打包时只收录 `main.js`、`extension/`、`views/`、`vendor/billion-context/`，并由平台重建 `manifest.json`）。
 - 上游内核更新时，将新版上游 `dist/` 与 `package.json`、`LICENSE` 同步到 `vendor/billion-context/`，并更新 `manifest.json` 的说明/版本。
 - 上游原始构建与使用文档请见 [`README.upstream.md`](README.upstream.md) 以及上游仓库的 `README.zh-CN.md`、`README.ja.md`、`README.ko.md` 和 `docs/`。
-- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 发布说明中。
+- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 / 0.2.5 发布说明中。
 
 ## 署名与许可证
 
