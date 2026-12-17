@@ -45,17 +45,16 @@
  * Therefore: unless the user explicitly opts into inline mode, this adapter
  * forces proxy mode by defaulting `BILI_PI_INLINE` to "0".
  *
- * The engine is bundled inside this plugin at vendor/billion-context and
- * imported statically. This keeps the .piplug self-contained, avoids runtime
- * module discovery (which the marketplace source audit rejects), and avoids
- * Windows file-lock races during extension load.
+ * The upstream engine is bundled inside this plugin at vendor/billion-context
+ * and imported statically. The package stays self-contained while avoiding
+ * runtime module discovery that marketplace source audits reject.
  *
- * COMPACTION DEADLOCK GUARD
- * -------------------------
- * In proxy mode billion-context compresses the HTTP request while PI-Desktop's
- * local session history keeps growing. The guard wraps the upstream extension
- * API so the host can yield or compact safely instead of deadlocking at the
- * hard context limit, and writes diagnostics to compaction-guard-state.json.
+ * COMPACTION AND TOOL-ACTIVATION GUARDS
+ * -------------------------------------
+ * In proxy mode billion-context compresses messages on the HTTP wire while
+ * PI-Desktop's local session history keeps growing. The wrapper guards
+ * compaction/tool activation, syncs proxy health around compact boundaries and
+ * records diagnostics in compaction-guard-state.json.
  */
 import { mode } from "./proxy-env.mjs";
 import upstreamFactory from "../vendor/billion-context/dist/agent/pi-native.js";
@@ -105,6 +104,19 @@ const DEFAULT_VIRTUAL_WINDOW_MIN = 16_777_216;
 const DEFAULT_VIRTUAL_WINDOW_MULTIPLIER = 16;
 const MAX_VIRTUAL_WINDOW = 1_000_000_000;
 const MAX_TRACKED_SESSIONS = 128;
+const DEFAULT_TOOL_READY_FAST_WAIT_MS = 350;
+const DEFAULT_TOOL_READY_WARMUP_TIMEOUT_MS = 4_000;
+const DEFAULT_TOOL_READY_POLL_MS = 20;
+const KNOWN_BILI_TOOL_NAMES = [
+  "compress",
+  "decompress",
+  "search_context",
+  "retrieve",
+  "acp_status",
+  "acp_cache",
+  "acp_read_original_image",
+];
+const BLOCKED_NATIVE_COMPACT_TOOLS = new Set(["new_context", "compact_context"]);
 
 // Persists original model window metadata on the live host model object itself
 // so an in-process extension reload never mistakes an already-elevated virtual
@@ -127,21 +139,37 @@ function parseClampedNumber(value, fallback, min, max) {
 }
 
 function readGuardConfig(env = process.env) {
+  const killNativeCompact = parseBoolEnv(env.BILI_PI_KILL_NATIVE_COMPACT, true);
   return {
     enabled: parseBoolEnv(env.BILI_PI_COMPACT_GUARD, true),
+    // Hard-kill mode (default ON): unconditionally cancel EVERY PI-Desktop
+    // native compaction trigger (threshold / overflow / manual / new_context)
+    // and keep the host virtual window elevated even across transient proxy
+    // health hiccups so PI-Desktop's native compactor can NEVER run.
+    killNativeCompact,
+    allowManualCompact: parseBoolEnv(env.BILI_PI_ALLOW_MANUAL_COMPACT, false),
     // When enabled (default), elevate PI-Desktop's in-memory `model.contextWindow`
-    // while billion-context proxy is confirmed alive so PI-Desktop's native
-    // auto-compaction and local hardLimit never fire (all compression stays on
-    // billion-context proxy, which still receives the real model contextWindow).
-    disableNativeCompact: parseBoolEnv(env.BILI_PI_DISABLE_NATIVE_COMPACT, true),
+    // so PI-Desktop's native auto-compaction and local hardLimit never fire
+    // (all compression stays on billion-context proxy, which still receives
+    // the real model contextWindow).
+    disableNativeCompact: killNativeCompact || parseBoolEnv(env.BILI_PI_DISABLE_NATIVE_COMPACT, true),
     virtualWindowFloor: Math.floor(
       parseClampedNumber(env.BILI_PI_VIRTUAL_WINDOW, DEFAULT_VIRTUAL_WINDOW_MIN, 262_144, MAX_VIRTUAL_WINDOW),
+    ),
+    // Prevent PI-Desktop deferred-tool / session_start race where proxy injects
+    // compress nudges while PI-Desktop's toolCatalog does not yet expose `compress`.
+    toolActivationGuard: parseBoolEnv(env.BILI_PI_TOOL_ACTIVATION_GUARD, true),
+    toolReadyFastWaitMs: Math.floor(
+      parseClampedNumber(env.BILI_PI_TOOL_READY_WAIT_MS, DEFAULT_TOOL_READY_FAST_WAIT_MS, 50, 10_000),
+    ),
+    toolReadyWarmupTimeoutMs: Math.floor(
+      parseClampedNumber(env.BILI_PI_TOOL_WARMUP_TIMEOUT_MS, DEFAULT_TOOL_READY_WARMUP_TIMEOUT_MS, 200, 15_000),
     ),
     yieldRatio: parseClampedNumber(env.BILI_PI_COMPACT_GUARD_RATIO, DEFAULT_GUARD_YIELD_RATIO, 0.5, 0.99),
     minHeadroomTokens: Math.floor(
       parseClampedNumber(env.BILI_PI_COMPACT_GUARD_HEADROOM, DEFAULT_GUARD_MIN_HEADROOM, 0, 512_000),
     ),
-    allowOverflowCancel: parseBoolEnv(env.BILI_PI_ALLOW_OVERFLOW_CANCEL, false),
+    allowOverflowCancel: killNativeCompact || parseBoolEnv(env.BILI_PI_ALLOW_OVERFLOW_CANCEL, false),
     maxUnconfirmedCancels: Math.floor(
       parseClampedNumber(env.BILI_PI_COMPACT_MAX_UNCONFIRMED_CANCELS, DEFAULT_MAX_UNCONFIRMED_CANCELS, 1, 10),
     ),
@@ -584,6 +612,7 @@ function createCompactionGuard(options = {}) {
   let lastHealthyProxyAt = 0;
   const stats = {
     enabled: config.enabled,
+    killNativeCompact: config.killNativeCompact,
     disableNativeCompact: config.disableNativeCompact,
     virtualWindowActive: false,
     virtualWindowSupported: null,
@@ -596,8 +625,11 @@ function createCompactionGuard(options = {}) {
     yieldsTriggered: 0,
     yieldReasons: {},
     nativeCompactionsObserved: 0,
+    nativeToolCallsBlocked: 0,
     boundarySyncSuccesses: 0,
     boundarySyncFailures: 0,
+    toolActivationCount: 0,
+    wireModeDowngrades: 0,
     lastDecision: null,
     lastCompactSync: null,
   };
@@ -731,6 +763,22 @@ function createCompactionGuard(options = {}) {
     const rawModel = getRawModel(ctx);
     ensureRealModelMeta(rawModel);
 
+    let currentTokens = 0;
+    try {
+      const usage = ctx?.getContextUsage?.();
+      const t = Number(usage?.tokens ?? usage?.contextTokens);
+      if (Number.isFinite(t) && t > 0) currentTokens = t;
+    } catch {
+      // ignore
+    }
+
+    // In hard-kill mode (default), elevate unconditionally and NEVER drop back
+    // to the real host window on a transient proxy health-probe hiccup.
+    if (config.killNativeCompact) {
+      const res = elevateHostModelWindow(ctx, currentTokens);
+      return { alive: true, elevated: res.applied, ...res };
+    }
+
     let alive = !forceProbe && now - lastHealthyProxyAt <= config.proxyHealthStaleMs;
     if (!alive) {
       try {
@@ -747,14 +795,6 @@ function createCompactionGuard(options = {}) {
       return { alive: false, elevated: false };
     }
 
-    let currentTokens = 0;
-    try {
-      const usage = ctx?.getContextUsage?.();
-      const t = Number(usage?.tokens ?? usage?.contextTokens);
-      if (Number.isFinite(t) && t > 0) currentTokens = t;
-    } catch {
-      // ignore
-    }
     const res = elevateHostModelWindow(ctx, currentTokens);
     return { alive: true, elevated: res.applied, ...res };
   }
@@ -875,6 +915,31 @@ function createCompactionGuard(options = {}) {
     const sid = getSessionKey(ctx);
     const s = sessionState(sid);
     const now = nowFn();
+    const eventReason = typeof event?.reason === "string" ? event.reason : "";
+
+    // HARD-KILL MODE (default ON): PI-Desktop's native compaction is NEVER
+    // allowed to run for threshold / overflow / manual (unless explicitly
+    // opted in via BILI_PI_ALLOW_MANUAL_COMPACT=1). Elevate host virtual
+    // window first so any post-cancel hardLimit re-check passes cleanly.
+    if (config.killNativeCompact) {
+      if (eventReason === "manual" && config.allowManualCompact) {
+        return upstreamHandler(event, upstreamCtx);
+      }
+      try {
+        await ensureProxyAndElevate(ctx);
+      } catch {
+        // never let elevation error allow native compaction through
+      }
+      recordDecision({
+        action: "cancel",
+        reason: "native_compaction_hard_killed",
+        sessionId: sid,
+        eventReason: eventReason || null,
+        realContextWindow: stats.realContextWindow,
+        virtualContextWindow: stats.virtualContextWindow,
+      });
+      return { cancel: true };
+    }
 
     // Primary path (when disableNativeCompact is on): if the proxy is alive and
     // we can elevate the host's in-memory model window right now, PI-Desktop's
@@ -1062,12 +1127,144 @@ function createCompactionGuard(options = {}) {
  *      clamps `x-bili-plugin-context-window` to the real window.
  *   3. `session_before_compact` falls back to the 7-layer guard if the host
  *      freezes/clones `model` or if the proxy goes down.
+ *   4. Tool readiness & activation guard (T1/T2/T3):
+ *      - T1: post-upstream `session_start` barrier awaits upstream's fire-and-forget
+ *        `registerTools()` (and runs warmup if `awaitNativeOrigin=false` bailed) so
+ *        `compress` is registered BEFORE `sidecar.js` calls `rebuildToolCatalog()`.
+ *      - T2: auto-activates billion-context tools out of PI-Desktop's deferred
+ *        pool via `api.setActiveTools()` so the model never needs `ToolSearch`.
+ *      - T3: if `compress` is still absent from `api.getAllTools()` when
+ *        `before_provider_headers` fires (e.g. cold proxy start after load),
+ *        cleanly degrades that request to proxy wire mode (keeping `x-session-id`)
+ *        so the proxy never nudges the model to call an unregistered `compress`.
  */
 function wrapExtensionApi(api, guardOptions = {}) {
   if (!api || typeof api !== "object" || typeof api.on !== "function") {
-    return { api, guard: null };
+    return { api, guard: null, installPostRegistrationHooks: () => {} };
   }
   const guard = createCompactionGuard(guardOptions);
+  const registeredBiliTools = new Set();
+  const upstreamBeforeAgentStartHandlers = [];
+
+  function expectedBiliToolNames() {
+    return registeredBiliTools.size > 0 ? [...registeredBiliTools] : KNOWN_BILI_TOOL_NAMES;
+  }
+
+  function listCatalogToolNames() {
+    try {
+      if (typeof api.getAllTools !== "function") return null;
+      const all = api.getAllTools();
+      if (!Array.isArray(all)) return null;
+      return new Set(all.map((t) => (typeof t?.name === "string" ? t.name : "")).filter(Boolean));
+    } catch {
+      return null;
+    }
+  }
+
+  function listActiveToolNames() {
+    try {
+      if (typeof api.getActiveTools !== "function") return null;
+      const active = api.getActiveTools();
+      if (!Array.isArray(active)) return null;
+      return active.filter((n) => typeof n === "string" && n.length > 0);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * T2: Move registered billion-context tools out of PI-Desktop's deferred
+   * tool pool into active tools so `compress` works directly without ToolSearch.
+   */
+  function ensureBiliToolsActive() {
+    if (!guard.config.toolActivationGuard) return { activated: [], compressInCatalog: true, compressActive: true };
+    const catalog = listCatalogToolNames();
+    const activeList = listActiveToolNames();
+    if (!catalog || !activeList) {
+      return { activated: [], compressInCatalog: null, compressActive: null };
+    }
+    const activeSet = new Set(activeList);
+    const wanted = expectedBiliToolNames();
+    const missingFromActive = wanted.filter((name) => catalog.has(name) && !activeSet.has(name));
+    if (missingFromActive.length > 0 && typeof api.setActiveTools === "function") {
+      try {
+        api.setActiveTools([...activeList, ...missingFromActive]);
+        guard.stats.toolActivationCount += missingFromActive.length;
+      } catch {
+        // Ignore host errors and re-check active list below.
+      }
+    }
+    const postActive = new Set(listActiveToolNames() ?? activeList);
+    return {
+      activated: missingFromActive,
+      compressInCatalog: catalog.has("compress"),
+      compressActive: postActive.has("compress"),
+    };
+  }
+
+  /**
+   * T3: Guard against the proxy running in plugin-tool mode while PI-Desktop's
+   * toolCatalog still lacks `compress` (which otherwise causes endless
+   * "Tool compress not found" loops). Degrades that request cleanly to wire mode.
+   */
+  function enforceToolCatalogConsistency(event, ctx) {
+    if (!guard.config.toolActivationGuard) return;
+    const status = ensureBiliToolsActive();
+    if (status.compressInCatalog !== false) return;
+    const headers = event?.headers;
+    if (!headers || typeof headers !== "object" || Array.isArray(headers)) return;
+    if (typeof headers["x-bili-plugin"] !== "string") return;
+
+    const sid = typeof headers["x-bili-plugin-conversation"] === "string"
+      ? headers["x-bili-plugin-conversation"]
+      : getSessionKey(ctx);
+    delete headers["x-bili-plugin"];
+    delete headers["x-bili-plugin-purpose"];
+    delete headers["x-bili-plugin-conversation"];
+    if (sid && sid !== "__default__" && !headers["x-session-id"]) {
+      headers["x-session-id"] = sid;
+    }
+    guard.stats.wireModeDowngrades += 1;
+    try {
+      process.stderr.write(
+        `[billion-context] compress not yet in host toolCatalog (sid=${sid}) — riding proxy wire mode for this request\n`,
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * T1: Await upstream's asynchronous `registerTools()` before `session_start`
+   * finishes so `sidecar.js`'s immediate post-load `rebuildToolCatalog()` sees
+   * `compress` on Turn 1.
+   */
+  async function waitForBiliToolsRegistered(ctx) {
+    if (!guard.config.toolActivationGuard) return;
+    if (registeredBiliTools.has("compress")) return;
+
+    const fastDeadline = Date.now() + guard.config.toolReadyFastWaitMs;
+    while (!registeredBiliTools.has("compress") && Date.now() < fastDeadline) {
+      await sleep(DEFAULT_TOOL_READY_POLL_MS);
+    }
+    if (registeredBiliTools.has("compress")) return;
+
+    // If upstream's session_start called registerTools(..., false) and bailed
+    // early before the proxy origin was ready, trigger upstream's
+    // before_agent_start handler(s) which call registerTools(..., true).
+    if (upstreamBeforeAgentStartHandlers.length > 0) {
+      const upstreamCtx = wrapContextForUpstream(ctx);
+      const dummyEvent = { type: "before_agent_start", messageType: "user", prompt: "", systemPrompt: "" };
+      await Promise.race([
+        Promise.allSettled(
+          upstreamBeforeAgentStartHandlers.map((fn) =>
+            Promise.resolve().then(() => fn(dummyEvent, upstreamCtx)),
+          ),
+        ),
+        sleep(guard.config.toolReadyWarmupTimeoutMs),
+      ]);
+    }
+  }
 
   // Register lifecycle observers on supported (non-deferred) PI-Desktop events.
   try {
@@ -1076,16 +1273,32 @@ function wrapExtensionApi(api, guardOptions = {}) {
     });
     api.on("before_agent_start", async (_ev, ctx) => {
       await guard.ensureProxyAndElevate(ctx);
+      ensureBiliToolsActive();
+    });
+    api.on("tool_call", (ev) => {
+      if (!guard.config.enabled || !guard.config.killNativeCompact) return undefined;
+      const toolName = typeof ev?.toolName === "string" ? ev.toolName : typeof ev?.toolCall?.name === "string" ? ev.toolCall.name : "";
+      if (BLOCKED_NATIVE_COMPACT_TOOLS.has(toolName)) {
+        guard.stats.nativeToolCallsBlocked += 1;
+        return {
+          block: true,
+          reason: "PI-Desktop native compaction (new_context) is disabled by billion-context. Do not call new_context; use the `compress` tool when context compression is needed.",
+        };
+      }
+      return undefined;
     });
     api.on("after_provider_response", (_ev, ctx) => {
       // Confirms a model request succeeded (resets the unconfirmed-cancel
       // circuit breaker), while keeping Layer 5 proxy health probes honest.
       guard.markSessionHealthy(ctx, { proxyConfirmed: false });
     });
-    api.on("message_end", (ev, ctx) => {
+    api.on("message_end", async (ev, ctx) => {
       const msg = ev?.message;
       if (msg && msg.role === "assistant" && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
         guard.markSessionHealthy(ctx, { proxyConfirmed: false });
+      }
+      if (guard.config.killNativeCompact) {
+        await guard.ensureProxyAndElevate(ctx);
       }
     });
     api.on("turn_end", async (ev, ctx) => {
@@ -1095,6 +1308,7 @@ function wrapExtensionApi(api, guardOptions = {}) {
       }
       // Keep virtual window ahead of growth before the next turn's prepareNextTurn().
       await guard.ensureProxyAndElevate(ctx);
+      ensureBiliToolsActive();
     });
     api.on("session_compact", (ev, ctx) => {
       guard.onSessionCompact(ev, ctx);
@@ -1115,11 +1329,20 @@ function wrapExtensionApi(api, guardOptions = {}) {
           if (eventName === "session_before_compact") {
             return target.on(eventName, (event, ctx) => guard.runGuardedBeforeCompact(handler, event, ctx));
           }
+          if (eventName === "before_agent_start") {
+            upstreamBeforeAgentStartHandlers.push(handler);
+            return target.on(eventName, async (event, ctx) => {
+              const res = await handler(event, wrapContextForUpstream(ctx));
+              ensureBiliToolsActive();
+              return res;
+            });
+          }
           if (eventName === "before_provider_headers") {
             return target.on(eventName, async (event, ctx) => {
               await guard.ensureProxyAndElevate(ctx);
               const res = await handler(event, wrapContextForUpstream(ctx));
               guard.clampProviderHeaders(event, ctx);
+              enforceToolCatalogConsistency(event, ctx);
               return res;
             });
           }
@@ -1128,6 +1351,9 @@ function wrapExtensionApi(api, guardOptions = {}) {
       }
       if (prop === "registerTool") {
         return function wrappedRegisterTool(tool) {
+          if (tool && typeof tool === "object" && typeof tool.name === "string" && tool.name.trim()) {
+            registeredBiliTools.add(tool.name.trim());
+          }
           if (tool && typeof tool === "object" && typeof tool.execute === "function") {
             const origExecute = tool.execute;
             return target.registerTool({
@@ -1159,14 +1385,51 @@ function wrapExtensionApi(api, guardOptions = {}) {
     },
   });
 
-  return { api: wrappedApi, guard };
+  /**
+   * Call right after upstream `exported(wrappedApi)` returns so our post-load
+   * barrier runs AFTER upstream's own `session_start` handler.
+   */
+  function installPostRegistrationHooks() {
+    try {
+      api.on("session_start", async (_ev, ctx) => {
+        await waitForBiliToolsRegistered(ctx);
+        ensureBiliToolsActive();
+      });
+      // Safety net: even if upstream did not register a `session_before_compact`
+      // handler (or returned undefined), hard-kill mode ALWAYS cancels native compaction.
+      if (guard.config.enabled && guard.config.killNativeCompact) {
+        api.on("session_before_compact", (event, ctx) =>
+          guard.runGuardedBeforeCompact(() => undefined, event, ctx),
+        );
+      }
+    } catch {
+      // ignore in minimal harnesses
+    }
+  }
+
+  return {
+    api: wrappedApi,
+    guard,
+    installPostRegistrationHooks,
+    ensureBiliToolsActive,
+    _registeredBiliTools: registeredBiliTools,
+  };
+}
+
+function readBundledVersion() {
+  try {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    return JSON.parse(readFileSync(path.join(root, "vendor", "billion-context", "package.json"), "utf8")).version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /**
  * Leave a breadcrumb the plugin process (main.js) can read to report mode,
- * version and any load error in the panel.
+ * version and guard state in the panel.
  */
-function writeAdapterState(modeValue, entryPath, version, extra = {}) {
+function writeAdapterState(modeValue, entryValue, versionValue, extra = {}) {
   try {
     const dataDir = process.env.PI_DESKTOP_DATA_DIR;
     if (!dataDir) return;
@@ -1178,8 +1441,8 @@ function writeAdapterState(modeValue, entryPath, version, extra = {}) {
         {
           ok: true,
           mode: modeValue,
-          version,
-          entry: entryPath ?? null,
+          version: versionValue,
+          entry: entryValue ?? null,
           pid: process.pid,
           at: new Date().toISOString(),
           ...extra,
@@ -1194,61 +1457,52 @@ function writeAdapterState(modeValue, entryPath, version, extra = {}) {
   }
 }
 
-const ENTRY_URL = new URL("../vendor/billion-context/dist/agent/pi-native.js", import.meta.url);
-const PACKAGE_URL = new URL("../vendor/billion-context/package.json", import.meta.url);
-const entry = fileURLToPath(ENTRY_URL);
-
-function readPackageVersion() {
-  try {
-    return JSON.parse(readFileSync(PACKAGE_URL, "utf8")).version ?? "unknown";
-  } catch {
-    return "unknown";
-  }
-}
-
-const version = readPackageVersion();
+const version = readBundledVersion();
+const entry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "vendor", "billion-context", "dist", "agent", "pi-native.js");
 const initialGuardConfig = readGuardConfig();
-
-if (typeof upstreamFactory !== "function") {
-  const error = Object.assign(
-    new Error(`billion-context entry ${entry} exported no factory function.`),
-    { code: "BILLION_CONTEXT_INVALID_ENTRY" },
-  );
-  writeAdapterState(mode, entry, version, { ok: false, error: error.message, code: error.code });
-  throw error;
-}
-
 writeAdapterState(mode, entry, version, {
   ok: true,
-  retries: 0,
-  attempts: [],
   compactionGuard: {
     enabled: initialGuardConfig.enabled,
+    killNativeCompact: initialGuardConfig.killNativeCompact,
     disableNativeCompact: initialGuardConfig.disableNativeCompact,
     virtualWindowFloor: initialGuardConfig.virtualWindowFloor,
     yieldRatio: initialGuardConfig.yieldRatio,
     minHeadroomTokens: initialGuardConfig.minHeadroomTokens,
     allowOverflowCancel: initialGuardConfig.allowOverflowCancel,
+    toolActivationGuard: initialGuardConfig.toolActivationGuard,
   },
 });
-
 try {
   process.stderr.write(
-    `[billion-context] extension entry: ${entry} (v${version}, mode=${mode}, nativeCompact=${initialGuardConfig.disableNativeCompact ? "suppressed" : "guard-only"}, compactGuard=${initialGuardConfig.enabled ? `on@${Math.round(initialGuardConfig.yieldRatio * 100)}%` : "off"})\n`,
+    `[billion-context] extension entry: ${entry} (v${version}, mode=${mode}, nativeCompact=${initialGuardConfig.killNativeCompact ? "KILLED" : initialGuardConfig.disableNativeCompact ? "suppressed" : "guard-only"}, compactGuard=${initialGuardConfig.enabled ? `on@${Math.round(initialGuardConfig.yieldRatio * 100)}%` : "off"})\n`,
   );
 } catch {
   // stderr may be closed in a GUI host; never let logging break the load.
 }
 
 /**
- * PI-Desktop's runner requires the module default to be a function and calls it
- * as factory(api). Wrap the upstream factory's API with the compaction guard so
- * proxy-mode compression never deadlocks against the host context budget.
+ * PI-Desktop's runner requires the module default to be a function and calls
+ * it as factory(api). Wrap the statically imported engine's factory with a
+ * guarded API while preserving its return value.
  */
-const factory = (api) => {
-  const { api: guardedApi } = wrapExtensionApi(api);
-  return upstreamFactory(guardedApi);
-};
+let factory;
+if (typeof upstreamFactory === "function") {
+  factory = async (api) => {
+    const { api: guardedApi, installPostRegistrationHooks } = wrapExtensionApi(api);
+    const out = await upstreamFactory(guardedApi);
+    installPostRegistrationHooks();
+    return out;
+  };
+} else if (upstreamFactory && typeof upstreamFactory === "object") {
+  factory = () => upstreamFactory;
+} else {
+  const error = Object.assign(new Error(`billion-context entry ${entry} exported neither a factory function nor an extension object.`), {
+    code: "BILLION_CONTEXT_INVALID_ENTRY",
+  });
+  writeAdapterState(mode, entry, version, { ok: false, error: error.message, code: error.code });
+  throw error;
+}
 
 export default factory;
 export {
