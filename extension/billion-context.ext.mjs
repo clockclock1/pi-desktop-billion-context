@@ -47,8 +47,8 @@
  *
  * The engine is bundled inside this plugin at vendor/billion-context and
  * imported statically. This keeps the .piplug self-contained, avoids runtime
- * module discovery/dynamic import (rejected by the marketplace source audit),
- * and avoids Windows file-lock races during extension load.
+ * module discovery (which the marketplace source audit rejects), and avoids
+ * Windows file-lock races during extension load.
  *
  * COMPACTION DEADLOCK GUARD
  * -------------------------
