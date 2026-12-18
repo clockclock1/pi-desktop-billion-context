@@ -1,6 +1,6 @@
 import { createRequire as __biliCreateRequire } from 'node:module';
 const require = __biliCreateRequire(import.meta.url);
-import{assertKvValueSize,rewriteArchiveLog,serializeExtValue,sha256Hex,validateExtKey}from"./bili-RHD2IKIY.js";import{egressPlaneGateOn,identityOfStoredContent}from"./bili-GMQIBOHH.js";import{log}from"./bili-3AY2EVT3.js";import"./bili-NVEUXNSF.js";import{mkdirSync,appendFileSync,readFileSync,existsSync}from"fs";import{join}from"path";var MYSQL_SCHEMA_VERSION=11;var ABSENT_IDENTITY="absent:";var V8_BACKFILL_PAGE=500;var MIGRATION_LOCK_POLL_S=30;var SEQ_SPAN_QUERY_BATCH=500;var REF_STMT_MAX_PARAMS=700;var MYSQL_GC_ZERO_REF_BATCH=2e3;var MYSQL_ZERO_REF_SWEEP_CHUNK=500;var MYSQL_DDL=`
+import{assertKvValueSize,rewriteArchiveLog,serializeExtValue,sha256Hex,validateExtKey}from"./bili-IMSCJRN3.js";import{egressPlaneGateOn,identityOfStoredContent}from"./bili-RIQPMBFP.js";import{log}from"./bili-3AY2EVT3.js";import"./bili-NVEUXNSF.js";import{mkdirSync,appendFileSync,readFileSync,existsSync}from"fs";import{join}from"path";var MYSQL_SCHEMA_VERSION=11;var ABSENT_IDENTITY="absent:";var V8_BACKFILL_PAGE=500;var MIGRATION_LOCK_POLL_S=30;var SEQ_SPAN_QUERY_BATCH=500;var REF_STMT_MAX_PARAMS=700;var MYSQL_GC_ZERO_REF_BATCH=2e3;var MYSQL_ZERO_REF_SWEEP_CHUNK=500;var MYSQL_DDL=`
 CREATE TABLE IF NOT EXISTS sessions (
     session_id        VARCHAR(255) NOT NULL PRIMARY KEY,
     parent_session_id VARCHAR(255) NULL,

@@ -2,20 +2,20 @@
     "schemaVersion":  1,
     "id":  "io.github.clockclock1.billion-context",
     "name":  "Billion Context",
-    "version":  "0.2.6",
+    "version":  "0.2.7",
     "license":  "MIT",
-    "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles upstream billion-context (v0.1.219) and runs its pi-native extension in proxy mode so compression stays on the request path.",
+    "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles the upstream billion-context master build 0.0.1476-master.dc40c7d (git dc40c7d, including post-v0.1.219 updates) and runs its pi-native extension in proxy mode so compression stays on the request path.",
     "author":  "clockclock1 (PI-Desktop port); upstream billion-context by ranxianglei",
     "homepage":  "https://github.com/clockclock1/pi-desktop-billion-context",
     "repository":  "https://github.com/clockclock1/pi-desktop-billion-context",
     "i18n":  {
                  "zh-CN":  {
-                              "description":  "基于 ranxianglei/billion-context（MIT）的 PI-Desktop 适配：通过 billion-context 本地代理压缩长会话的上下文，单轮 token 更少，小窗口下压缩质量也高，单会话可覆盖数十亿 token。插件内置上游 billion-context（v0.1.219），以代理模式运行上游的 pi 原生扩展，确保压缩作用在请求路径上。",
+                              "description":  "基于 ranxianglei/billion-context（MIT）的 PI-Desktop 适配：通过 billion-context 本地代理压缩长会话的上下文，单轮 token 更少，小窗口下压缩质量也高，单会话可覆盖数十亿 token。插件内置上游 billion-context master 构建 0.0.1476-master.dc40c7d（git dc40c7d，包含 v0.1.219 之后的更新），以代理模式运行上游的 pi 原生扩展，确保压缩作用在请求路径上。",
                                "name":  "Billion Context 上下文压缩",
                                "safetyNotes":  "作为受信任的 Agent 扩展在插件沙箱外运行，可读取当前会话；会拉起并管理本地 billion-context 代理进程（优先使用 PI-Desktop 的 pi 通道），注册设置面板，并可从面板重启本地代理。插件本身不发起网络请求。"
                            },
                  "en":  {
-                           "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles upstream billion-context (v0.1.219) and runs its pi-native extension in proxy mode so compression stays on the request path.",
+                          "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles the upstream billion-context master build 0.0.1476-master.dc40c7d (git dc40c7d, including post-v0.1.219 updates) and runs its pi-native extension in proxy mode so compression stays on the request path.",
                             "name":  "Billion Context",
                             "safetyNotes":  "Runs as a trusted Agent extension outside the plugin sandbox and reads the active session; it manages a local billion-context proxy process (prefers the PI-Desktop pi lane), registers a settings panel and may restart the local proxy from the panel. No network requests are made by the plugin itself."
                         }

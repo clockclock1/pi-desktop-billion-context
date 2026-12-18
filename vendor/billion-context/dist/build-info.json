@@ -1,7 +1,7 @@
 {
-  "commit": "9c4e7d4b",
+  "commit": "dc40c7d2",
   "channel": "main",
-  "builtAt": "2026-12-06T10:27:41.937Z",
+  "builtAt": "2026-12-18T01:48:39.547Z",
   "source": {
     "kind": "git",
     "ref": "master"

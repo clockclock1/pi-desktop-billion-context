@@ -8,8 +8,8 @@
 - 上游许可证：[MIT License（含产品出处标注附加条款）](LICENSE)
 - 上游原始 README：保留在 [`README.upstream.md`](README.upstream.md)（其余上游多语言 README、源码与文档均保留）
 - PI-Desktop 插件 ID：`io.github.clockclock1.billion-context`
-- 当前插件版本：`0.2.6`
-- 内置上游内核版本：`billion-context v0.1.219`
+- 当前插件版本：`0.2.7`
+- 内置上游内核版本：`billion-context master build 0.0.1476-master.dc40c7d（git dc40c7d，含 v0.1.219 之后更新）`
 
 ## 这个 fork 做了什么
 
@@ -22,7 +22,7 @@
 | `extension/billion-context.ext.mjs` | PI-Desktop Agent 扩展入口：以静态导入方式加载内置上游 `pi-native` 扩展，支持 `spawn`（默认代理模式）、`attach`、`inline`、`disabled`；包裹多层 compaction 死锁保护，并新增 tool-activation 守卫、注册后钩子与原生 `new_context` / `compact_context` 工具的硬拦截，防止代理模式下本地历史增长到硬上限时触发 `CONTEXT_COMPACTION_FAILED` |
 | `extension/proxy-env.mjs` | 在加载上游扩展前设置 `BILI_PI_INLINE` 等环境变量，确保默认走代理模式并保持压缩在请求路径上 |
 | `views/index.html` | 完整设置面板：运行状态、代理通道/端口/PID、故障与告警、错误/警告日志、压缩与缓存总览、最近会话、引擎与配置诊断、原始诊断 JSON |
-| `vendor/billion-context/` | 插件内置的上游 billion-context `v0.1.219` 运行时（`dist/`、`package.json`、`LICENSE`） |
+| `vendor/billion-context/` | 插件内置的上游 billion-context `master build 0.0.1476-master.dc40c7d`（git `dc40c7d`）运行时（`dist/`、`package.json`、`LICENSE`） |
 
 本次 PI-Desktop 适配层的主要行为：
 
@@ -63,7 +63,7 @@
 - 插件清单与适配文件都在本仓库根目录（PI-Desktop 打包时只收录 `main.js`、`extension/`、`views/`、`vendor/billion-context/`，并由平台重建 `manifest.json`）。
 - 上游内核更新时，将新版上游 `dist/` 与 `package.json`、`LICENSE` 同步到 `vendor/billion-context/`，并更新 `manifest.json` 的说明/版本。
 - 上游原始构建与使用文档请见 [`README.upstream.md`](README.upstream.md) 以及上游仓库的 `README.zh-CN.md`、`README.ja.md`、`README.ko.md` 和 `docs/`。
-- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 / 0.2.5 / 0.2.6 发布说明中。
+- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 / 0.2.5 / 0.2.6 / 0.2.7 发布说明中。
 
 ## 署名与许可证
 
