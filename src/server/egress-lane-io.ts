@@ -49,9 +49,9 @@
 // Rollout gate (egressPlane, default 0 — opt-in per owner ruling 2026-11-24) and each lane's arming condition
 // are owned by the caller.
 
-import { recoverEgressBase, recordEgressTurn, EgressAuthorityRejectError, EGRESS_SYSTEM_MSGID, sanitizeEgressIdentityMetadata, buildEgressViewRows, LEADING_ACP_TAG_RE, EgressIdentityFaultError, EgressChainAnchorError, EgressInvariantFaultError, type EgressIdentityInput, type EgressOpLogStore } from "../storage/egress-record.js";
+import { recoverEgressBase, recordEgressTurn, EgressAuthorityRejectError, EGRESS_SYSTEM_MSGID, sanitizeEgressIdentityMetadata, buildEgressViewRows, LEADING_ACP_TAG_RE, EgressIdentityFaultError, EgressChainAnchorError, EgressInvariantFaultError, EgressProxyLaneOfflineError, type EgressIdentityInput, type EgressOpLogStore } from "../storage/egress-record.js";
 import type { EgressBlockLedgerInput } from "../storage/egress-block.js";
-import { EgressConcurrentWriteError, diffEgressView, EGRESS_H_ROOT_RE } from "../storage/egress-state.js";
+import { EgressConcurrentWriteError, diffEgressView, EGRESS_H_ROOT_RE, EGRESS_R_ROOT_RE } from "../storage/egress-state.js";
 import { assertEnvelopeRequiredForRecord, EnvelopeRejectError } from "./envelope.js";
 import { egressPlaneGateOn } from "../knobs.js";
 import { outputBudgetField, readOutputBudget } from "./budget.js";
@@ -152,16 +152,57 @@ export interface EgressAuthorityOutcome {
 
 /** #7574: the ONE arming rule of the authority seam. The server log may
  * replace the conversation only when (a) the plane is on for this install,
- * (b) the request is a plugin-lane turn, (c) that lane's msgid pin
- * succeeded (ids are stable, so "same id = same row" holds) and (d) the
- * request is not a side request (title generation and the other small
- * utility calls share the session's history but are not the conversation).
+ * (b) the request is a plugin-lane turn and (c) the request is not a side
+ * request (title generation and the other small utility calls share the
+ * session's history but are not the conversation). #8804 removed the pin
+ * rule this function used to enforce (that lane's msgid pin succeeded):
+ * row identity is the server-issued rid, so "same id = same row" is no
+ * longer an arming precondition.
  * The OpenAI lane always used this rule; the anthropic / responses /
  * google lanes armed on (a) alone, so an unpinned turn or a plain-proxy
  * session could have its conversation replaced by the log. A turn that is
- * not armed is still recorded (the log doubles as the pin ledger). */
-export function egressAuthorityArmed(input: { pluginMode: boolean; pinned: boolean; sideRequest: boolean }): boolean {
-    return egressPlaneGateOn() && input.pluginMode && input.pinned && !input.sideRequest;
+ * not armed is still recorded (the log stays the record of the turn). */
+export function egressAuthorityArmed(input: { pluginMode: boolean; sideRequest: boolean }): boolean {
+    return egressPlaneGateOn() && input.pluginMode && !input.sideRequest;
+}
+
+/** #8821 follow-up (owner decision 2026-12-18): retire the permissive
+ * record-only PROXY lane. With the egress plane on, every RECORDED client
+ * turn must be armed (the plugin lane). An ANONYMOUS turn — no plugin
+ * identity resolved (wire header / affinity / pending register / sticky
+ * session.metadata.pluginAgent all absent), not a memory or qoder sidecar,
+ * not an explicit compression-proxy request — resends the full context with
+ * no plugin handshake and is now a hard reject (EgressProxyLaneOfflineError,
+ * 403-class) instead of being recorded permissively, forcing the proxy lane
+ * onto the plugin channel (the full→incremental unification #8821 started on
+ * the record side). A turn that keeps a plugin identity stays served — that
+ * includes the internal fallbacks that are record-only by design but are NOT
+ * anonymous clients (pi subagent compression channel #2268, the degraded
+ * zombie lane #2155, the compression-proxy channel #4855). Side requests
+ * (title-gen / compaction / tiny-budget) never enter the egress record path
+ * and stay exempt; with the plane off there is no egress lane to reject.
+ * Called PRE-kernel in all four lanes, right where `egressArmed` is decided,
+ * so the reject lands before any kernel/record side effect. */
+export function assertEgressProxyLaneOffline(args: { anonymousProxy: boolean; sideRequest: boolean; sessionId: string }): void {
+    if (!egressPlaneGateOn() || args.sideRequest || !args.anonymousProxy) return;
+    throw new EgressProxyLaneOfflineError(
+        `session ${args.sessionId}: the proxy lane is offline — a full-context resend with no plugin handshake (x-bili-plugin) is no longer recorded. With the egress plane on every client turn must run on the plugin channel; migrate by sending x-bili-plugin.`,
+    );
+}
+
+/** #8781 (owner task — server-issued row identity): the structural element a
+ *  core id contributes to the swap-pairing key. The kernel content hash (h_)
+ *  and the server-issued row id (r<rid>) BOTH demote to the "" sentinel, the
+ *  same demotion buildEgressViewRows applies to their msgid. The swap pairs
+ *  the flow's rebuilt base (bytes.id = r<rid>, or legacy h_) against the
+ *  client's fresh cores (codec-minted h_); keying BOTH sides on "" (instead of
+ *  on a volatile h_ that drifts with the derivation) makes the pairing survive
+ *  the rewrite and aligns it with the diff side (egressStructKeys keys on
+ *  row.msgid, which is "" for every idless row). A client/host id keys on
+ *  itself, untouched. */
+function structElementOf(id: string): string {
+    const element = elementOfCore(id).element;
+    return EGRESS_H_ROOT_RE.test(element) || EGRESS_R_ROOT_RE.test(element) ? "" : element;
 }
 
 /** #8351: structural identity key for a WIRE message (BiliMessage). Positional
@@ -177,7 +218,7 @@ export function egressAuthorityArmed(input: { pluginMode: boolean; pinned: boole
 function biliStructKeys(msgs: readonly BiliMessage[]): string[] {
     const elements = new Map<string, BiliMessage[]>();
     for (const message of msgs) {
-        const element = elementOfCore(message.id).element;
+        const element = structElementOf(message.id);
         const existing = elements.get(element);
         if (existing) existing.push(message);
         else elements.set(element, [message]);
@@ -187,7 +228,7 @@ function biliStructKeys(msgs: readonly BiliMessage[]): string[] {
         shapeByElement.set(element, messages.some((message) => elementOfCore(message.id).ordinal > 0) ? "split" : "single");
     }
     return msgs.map((message) => {
-        const element = elementOfCore(message.id).element;
+        const element = structElementOf(message.id);
         const toolCallId = typeof message.toolCallId === "string" && message.toolCallId.length > 0
             ? message.toolCallId
             : null;
@@ -234,6 +275,57 @@ export function egressBlockLedgerFor(session: Session): EgressBlockLedgerInput |
     return session.metadata?.["egressAuthority"] === true || egressPlaneGateOn()
         ? { state: session.state, blockContents: session.blockContents }
         : undefined;
+}
+
+/** #8821 — server-side create+append split for a proxy full-resend turn.
+ *
+ *  The proxy mode's CLIENT protocol is unchanged: the client transparently
+ *  resends the full context every turn (no envelope, no x-bili-plugin). What
+ *  #8821 retires is the "send everything, every turn" framing on the SERVER:
+ *  bili now splits that full resend into the plugin mode's create+append
+ *  record shape, so every mode records through ONE interface and the op-log
+ *  carries the same sparse create/append semantics regardless of the wire:
+ *
+ *    - empty ledger (no client rows yet) → CREATE: the whole resend is the
+ *      session's first branch. The record path (recordEgressTurn) diffs the
+ *      resend against the empty view and emits an all-I batch — the natural
+ *      create. No reanchor flag is involved: a proxy turn never declares a
+ *      client `create` (there is no envelope), and the unarmed record reads a
+ *      fresh view, so the flag would be a no-op at best and a force-retire
+ *      hazard at worst (a concurrent reply-record committing between the plan
+ *      read and the record read would have its rows retired and re-inserted).
+ *    - non-empty ledger → APPEND: the resend's echoed prefix binds to the
+ *      existing rows and only the fresh tail enters as new rows. The diff's
+ *      rid-first + structural passes derive the tail from the full resend;
+ *      the ack the lane then emits (buildAck) carries the anchor rid.
+ *
+ *  The client never sees this split — it is purely the server's record-side
+ *  unification onto the plugin interface ("在服务端自己调用插件模式的接口").
+ *  The returned command is the lane's record-side marker: a proxy turn sets
+ *  it, which is what lets the ack fire for proxy (the plugin turn's marker is
+ *  the inbound envelope itself).
+ *
+ *  SCOPE (ruling, this PR): the proxy stays on the PERMISSIVE record
+ *  (armed=false). The D-gate hard assertion (assertEgressOpsInvariants) is
+ *  the pinned plugin lane's contract; generic proxy clients may edit their
+ *  own history and the install-global rollout gate must not brick them
+ *  (egress-record.ts recordEgressTurn: "Record-only turns keep the permissive
+ *  diff"). The kernel INPUT also stays the client's raw resend — the proxy
+ *  gets ruling 5 on the EGRESS side (outbound served from the log), not the
+ *  pre-kernel swap the plugin lane does (see prepare-openai.ts kernel-input
+ *  note: a post-fold replay view would double-fold, trips #1001/#2432/#4521).
+ *  Flipping the proxy to armed=true is a deliberate follow-up decision. */
+export function planProxyCreateAppend(args: {
+    store: EgressOpLogStore;
+    sessionId: string;
+}): "create" | "append" {
+    const view = args.store.egressStateView(args.sessionId);
+    // CREATE when the ledger has no client rows yet (empty, or system-rows-only:
+    // the latched system row is not a conversation branch to append to). The
+    // anchor rid is NOT computed here — the record path derives it from the
+    // diff and the lane's ack (buildAck → currentBaseRid) carries it; returning
+    // one here would be a value no caller reads and a second store read.
+    return view.some((r) => r.msgid !== EGRESS_SYSTEM_MSGID) ? "append" : "create";
 }
 
 /** #B3: the EgressIdentityInput the lane seam derives from the live Session
@@ -449,13 +541,7 @@ export function recordAuthorityTurn(
     // exists for. (Since the 2026-12-15 create fence a mid-session create
     // never reaches the recorder at all — this passthrough is defense in
     // depth for the first-message create and for concurrent-create races.)
-    // The identity-twin check still runs (it precedes the
-    // reanchor return), so 400-class identity faults are unaffected.
     reanchor = false,
-    // #8514 defense (capability tier): the caller's pluginMode — a client
-    // that declares msgid capability is held to real ids from its first turn
-    // (the host-id guard fires on an h_ turn even before any msgid row exists).
-    capabilityDeclared = false,
 ): BiliMessage[] | null {
     if (outcome.recordCore === null) return null;
     try {
@@ -470,7 +556,6 @@ export function recordAuthorityTurn(
             blockLedger,
             armed,
             reanchor,
-            capabilityDeclared,
         });
     } catch (err) {
         // #8098: the hard-assertion faults must NOT be swallowed. An identity
@@ -527,9 +612,6 @@ export function recordEgressTurnSafely(
           *  truth — forward it so the D gate's reanchor exemption applies (the
           *  openai lane passes the same; recordAuthorityTurn forwards it too). */
         reanchor?: boolean;
-        /** #8514 defense (capability tier): the caller's pluginMode — held to
-          *  real ids from the first turn (see recordEgressTurn capabilityDeclared). */
-        capabilityDeclared?: boolean;
         /** 2026-12-10 (owner ruling — previous_response_id as identity anchor): the
           *  caller's chain declaration (the responses lane passes it when the body
           *  carries a non-empty previous_response_id) — see recordEgressTurn
@@ -558,7 +640,6 @@ export function recordEgressTurnSafely(
             blockLedger: args.blockLedger,
             armed: args.armed,
             reanchor: args.reanchor,
-            capabilityDeclared: args.capabilityDeclared,
             chainDeclared: args.chainDeclared,
         });
     } catch (err) {
@@ -717,11 +798,43 @@ export function stampEgressRids(
     const out = msgs.map((m, i) => {
         const row = next[i + sysOffset];
         const n = row?.rid;
-        if (typeof n !== "number" || n < 1 || m.ledgerSeq === n) return m;
-        touched = true;
-        return { ...m, ledgerSeq: n };
+        if (typeof n !== "number" || n < 1) return m;
+        let stamped: BiliMessage = m;
+        if (m.ledgerSeq !== n) {
+            stamped = { ...stamped, ledgerSeq: n };
+            touched = true;
+        }
+        // #8781 (owner task — server-issued row identity): with the plane on,
+        // the kernel must NEVER dispatch a content-hash id. Rewrite a kernel
+        // h_ id to the flow row id r<rid> the diff just allocated for this
+        // message's row (the same number its I op will claim), preserving any
+        // `#pN` part suffix. Client/host ids are the client's own identity
+        // (echoed back on resend) and pass through untouched. Idempotent: an
+        // id that is already r<rid> (or a client id) is left as-is.
+        const rekeyed = withServerRowId(stamped, n);
+        if (rekeyed !== stamped) {
+            stamped = rekeyed;
+            touched = true;
+        }
+        return stamped;
     });
     return touched ? out : (msgs as BiliMessage[]);
+}
+
+/** #8781 (owner task — server-issued row identity): rewrite a kernel
+ *  content-hash id (an `h_` root, optionally `#pN`) to the server-issued row
+ *  id `r<rid>`. ONLY `h_` roots are rewritten — a client/host id is the
+ *  client's own identity and passes through byte-identical. Returns the SAME
+ *  reference when there is nothing to rewrite (the reference-inequality
+ *  discriminators in the lanes keep their meaning). The rid is the row's
+ *  flow message number, minted by the prospective diff in stampEgressRids —
+ *  "the number minted here IS the number recorded". */
+function withServerRowId(m: BiliMessage, rid: number): BiliMessage {
+    const { element, ordinal } = elementOfCore(m.id);
+    if (!EGRESS_H_ROOT_RE.test(element)) return m;
+    const id = ordinal > 0 ? `r${rid}#p${ordinal}` : `r${rid}`;
+    if (m.id === id) return m;
+    return { ...m, id };
 }
 
 // #8732 native review lane (R5): the citation-tag stamper.
@@ -739,9 +852,10 @@ export function stampEgressRids(
 // is the ref the kernel's own assignRefs ledgerSeq path would have minted
 // (refs.ts), so request rows and stamped rows stay consistent.
 //
-// Idless rows are exempt and stay byte-identical: "" and h_-root elements
-// never reach a pinned host lane, and the proxy/idless lanes golden-pin
-// their bytes (R5-proxy checks bytes.id, not tags).
+// Idless rows are exempt and stay byte-identical: the "" sentinel, h_-root
+// elements (legacy rows) and r<rid> server-issued ids (#8781) never reach a
+// pinned host lane, and the proxy/idless lanes golden-pin their bytes
+// (R5-proxy checks bytes.id, not tags).
 // #8774: LEADING_ACP_TAG_RE lives in egress-record.ts now — the storage layer
 // owns the declared-rid reading (the diff's rid-first pass and this stamp
 // share ONE definition; a storage→server import would be a cycle).
@@ -760,7 +874,13 @@ function stampEgressCitation(m: BiliMessage): BiliMessage {
     const seq = m.ledgerSeq;
     if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) return m;
     const element = elementOfCore(m.id).element;
-    if (element === "" || EGRESS_H_ROOT_RE.test(element)) return m;
+    // #8781: idless rows stay byte-identical — the "" sentinel, the kernel
+    // content hash (h_, legacy rows not yet rewritten) AND the server-issued
+    // row id (r<rid>, the rewrite stampEgressRids applies) are all exempt.
+    // The proxy/idless lanes golden-pin their bytes (R5-proxy checks bytes.id,
+    // not tags); minting a citation tag for an idless row is a separate,
+    // model-facing change and is NOT part of #8781.
+    if (element === "" || EGRESS_H_ROOT_RE.test(element) || EGRESS_R_ROOT_RE.test(element)) return m;
     const ref = indexToRef(seq);
     const text = m.text ?? "";
     // Already tagged with this row's ref (the kernel tagged it, or an earlier
@@ -880,11 +1000,11 @@ export function recordEgressReply(
             nowMs: Date.now(),
             // Record-only (unarmed): the reply is server-generated and trusted,
             // and an append never trips the armed U/D/I invariants. Since
-            // #8751 this runs for EVERY mode (host included) — the request
-            // re-base guard in recordEgressTurn reconciles the reply's h_ ids
-            // against the orphan rows the record-at-generation pass already
-            // landed (bytes.id carry the canonical base), so a captured reply
-            // never faults a host ledger; the idempotency guard above usually
+            // #8751 this runs for EVERY mode (host included) — the record-at-generation
+            // orphan reconcile in recordEgressTurn matches the reply against the
+            // orphan rows already landed (bytes.id carry the canonical base), and
+            // #8804's demote keeps any self-hashed h_ off the log, so a captured
+            // reply never faults a host ledger; the idempotency guard above usually
             // short-circuits this call anyway (the orphan pass recorded first).
         });
         return recorded.length > before;

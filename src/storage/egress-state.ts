@@ -150,6 +150,17 @@ export const EGRESS_SYSTEM_MSGID = "egress-system";
  * it without importing egress-record (which imports this module). */
 export const EGRESS_H_ROOT_RE = /^h_[0-9a-f]{16}(?:_\d+)?$/;
 
+/** #8781 (owner task — server-issued row identity): the SERVER-ISSUED row-id
+ * shape the egress plane mints for a row with no client identity — "r" + the
+ * flow message number (rid, >=1; the system row is 0 and never carries one).
+ * stampEgressRids rewrites a kernel content-hash id (h_) to exactly this shape
+ * (preserving any `#pN` part suffix) so the kernel never dispatches an h_ when
+ * the plane is on; buildEgressViewRows then demotes it to the "" msgid
+ * sentinel (it is a server identity, never a client one — the rid column is
+ * the identity). Defined HERE (the low layer) beside EGRESS_H_ROOT_RE so the
+ * write chokepoint can enforce the namespace without importing egress-record. */
+export const EGRESS_R_ROOT_RE = /^r[1-9]\d*$/;
+
 /** #8098 (owner ruling 2026-12-02): 400-class fault — the request's identity
  * contract is broken (a content-derived id minted into a host-id session, or
  * a wire id reused for a DIFFERENT message, or — 2026-12-09 ruling — ANY
@@ -520,8 +531,8 @@ export function egressReplay(prev: EgressViewRow[], ops: EgressOp[], sessionId =
  * single-row shape for structural identity purposes.
  *
  * `partNum` is retained only as observability for how an element was split at
- * write time. Shared by diffEgressView and applyEgressFreeze so both sides use
- * exactly the same identity definition.
+ * write time. diffEgressView's structural passes all share exactly one identity
+ * definition through it.
  */
 export function egressStructKeys(rows: EgressViewRow[]): string[] {
     const rowsByElement = new Map<string, EgressViewRow[]>();
@@ -548,10 +559,9 @@ export function egressStructKeys(rows: EgressViewRow[]): string[] {
         // tool-call and tool-result are TWO messages: under a placeholder
         // msgid "" they would otherwise share one key for the same toolCallId
         // — a captured tool-call reply's orphan (role=assistant) colliding
-        // with the client's tool result (role=tool), which the diff then
-        // pairs as one message and freezes the wrong bytes into (the
-        // e2e-native-opencode egress_identity 400). role splits the family;
-        // the toolCallId still ties result to call.
+        // with the client's tool result (role=tool), which the diff would then
+        // pair as one message and corrupt. role splits the family; the
+        // toolCallId still ties result to call.
         if (toolCallId !== null) return `${row.msgid}\u0000${row.role === "tool" ? "tool-result" : "tool-call"}\u0000tc:${toolCallId}`;
         const shape = shapeByElement.get(row.msgid) ?? "single";
         const contentType = typeof parsed?.["contentType"] === "string" && parsed["contentType"].length > 0
@@ -621,19 +631,18 @@ export function diffEgressView(prev: EgressViewRow[], next: EgressViewRow[], rid
     // tag (the tag stampEgressCitations mints from the row's rid, #8759) IS
     // the live prev row with that rid — a rid hit means "same row, compare
     // the bytes", never "retire + re-insert". Five guards keep a foreign tag
-    // (client ref-space collision) or a freeze-disagreeing tag from binding
-    // the wrong row: the structural key must agree too (a rid hit on a
+    // (client ref-space collision) from binding the wrong row: the structural
+    // key must agree too (a rid hit on a
     // different element falls through to the structural passes), the binding
     // stays monotonic within the pass (the COMPOSITE spine's order-preserving
     // guarantee is finished by the repair below — together they make the
     // replay reproduce `next` exactly), a consumed occurrence never binds
     // twice, a tag never binds across the req/res direction boundary, and
     // the declared rid must sit at the row's own occurrence RANK inside the
-    // structural-key group (review F1: applyEgressFreeze pairs collision
-    // groups by arrival order — a rid declared at a different rank pairs with
-    // a DIFFERENT ledger row than freeze does, the bytes then necessarily
-    // differ, and the resulting U is a 500 on an armed turn / a dropped
-    // stray on record-only). Untagged rows (idless/proxy lanes never get
+    // structural-key group (review F1: a rid declared at a different rank
+    // describes a DIFFERENT occurrence of the collision group, the bytes then
+    // necessarily differ, and the resulting U is a 500 on an armed turn / a
+    // dropped stray on record-only). Untagged rows (idless/proxy lanes never get
     // tags; incremental clients send only new messages) skip this pass
     // entirely — they keep the structural matching below.
     //
@@ -667,12 +676,11 @@ export function diffEgressView(prev: EgressViewRow[], next: EgressViewRow[], rid
             if (typeof r.rid === "number" && r.rid >= 1 && !prevByRid.has(r.rid)) prevByRid.set(r.rid, i);
         }
         // #8774 review F1: occurrence RANK of every row inside its own
-        // structural-key group (arrival order — the same order applyEgressFreeze
-        // pairs a group in). The rid-first guard below only binds a declared
-        // rid when the row sits at the rid's own rank: freeze and rid-first
-        // then pair the group IDENTICALLY, so the bytes rid-first compares are
-        // the bytes freeze left behind (a rank mismatch falls through to the
-        // structural passes, which agree with freeze by construction).
+        // structural-key group (arrival order). The rid-first guard below only
+        // binds a declared rid when the row sits at the rid's own rank: a rid
+        // declared at a different rank describes a DIFFERENT occurrence of the
+        // group, and binding it would compare bytes the rid never described (a
+        // rank mismatch falls through to the structural passes).
         const prevRank = new Map<number, number>();
         {
             const seen = new Map<string, number>();
@@ -708,14 +716,14 @@ export function diffEgressView(prev: EgressViewRow[], next: EgressViewRow[], rid
             // #8774: identity never crosses DIRECTION — a 'req' row is not an
             // edited 'res' row (the server never rewrites captured bytes) and
             // vice versa. A tag riding the wrong kind of row falls through to
-            // the structural passes (the freeze / D-gate protect it downstream).
+            // the structural passes (the D-gate protects it downstream).
             const pd = prev[i].direction;
             if (pd !== undefined && r.direction !== undefined && pd !== r.direction) continue;
             // #8774 review F1: rank guard — the declared rid must be the SAME
             // structural-key occurrence as this row's arrival rank (see the
-            // rank maps above). A mismatch means freeze pairs this group in a
-            // DIFFERENT order than the rid claims; binding anyway would emit a
-            // U on bytes freeze never saw (armed 500 / record-only stray drop).
+            // rank maps above). A mismatch means the rid describes a DIFFERENT
+            // occurrence of this group than this row; binding anyway would emit
+            // a U on bytes the rid never described (armed 500 / record-only stray drop).
             if (prevRank.get(i) !== nextRank.get(j)) continue;
             spinePrev.set(j, i);
             consumed.add(i);
@@ -978,6 +986,17 @@ function writeFlowOps(db: SqliteDatabase, sessionId: string, ops: EgressOp[], fi
         if (op.type !== "D" && typeof op.msgid === "string" && EGRESS_H_ROOT_RE.test(op.msgid)) {
             throw new EgressIdentityFaultError(
                 `self-generated content-hash id ${op.msgid} reached the egress_flow write (${op.type} op, session=${sessionId}) — a content-hash id is a fingerprint, not an identity; the request failed, nothing was recorded`,
+            );
+        }
+        // #8781 (owner task — server-issued row identity): the server-issued
+        // r<rid> namespace is the SAME defense from the other side. buildEgress-
+        // ViewRows demotes an r<rid> element to the "" msgid sentinel (it is a
+        // server identity, never a client one), so an r<rid> reaching the msgid
+        // COLUMN means that demotion was skipped — a regression, not a legal
+        // write. Fail the whole request here, before anything is written.
+        if (op.type !== "D" && typeof op.msgid === "string" && EGRESS_R_ROOT_RE.test(op.msgid)) {
+            throw new EgressIdentityFaultError(
+                `server-issued row id ${op.msgid} reached the egress_flow msgid column (${op.type} op, session=${sessionId}) — an r<rid> is a server identity and must demote to the "" sentinel, never ride the msgid column; the request failed, nothing was recorded`,
             );
         }
         const opSeq = firstOpSeq + i;
