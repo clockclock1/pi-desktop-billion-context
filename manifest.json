@@ -2,7 +2,7 @@
     "schemaVersion":  1,
     "id":  "io.github.clockclock1.billion-context",
     "name":  "Billion Context",
-    "version":  "0.2.7",
+    "version":  "0.2.8",
     "license":  "MIT",
     "description":  "PI-Desktop port of ranxianglei/billion-context: context compression for long PI-Desktop sessions through the billion-context local proxy, with fewer tokens per turn, high compression quality in small windows and month-long single conversations. Bundles the upstream billion-context master build 0.0.1476-master.dc40c7d (git dc40c7d, including post-v0.1.219 updates) and runs its pi-native extension in proxy mode so compression stays on the request path.",
     "author":  "clockclock1 (PI-Desktop port); upstream billion-context by ranxianglei",

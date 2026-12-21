@@ -1145,6 +1145,42 @@ function wrapExtensionApi(api, guardOptions = {}) {
   const guard = createCompactionGuard(guardOptions);
   const registeredBiliTools = new Set();
   const upstreamBeforeAgentStartHandlers = [];
+  const hostRegisteredBiliTools = new Set();
+  const queuedHostToolRegistrations = new Map();
+
+  function isAbortLikeError(err) {
+    return err?.name === "AbortError" || /\baborted\b/i.test(String(err?.message ?? err ?? ""));
+  }
+
+  /**
+   * PI-Desktop 0.25 TrustedExtensionRunner binds API calls to an AsyncLocalStorage
+   * operation signal. Upstream starts its first registerTools() from a detached
+   * session_start promise, so the continuation still carries the already-aborted
+   * signal from that handler even if another session_start handler is active.
+   * Queue those rejected registrations and replay them from our own live handler.
+   */
+  function tryRegisterHostTool(name, tool) {
+    if (typeof name !== "string" || !name || hostRegisteredBiliTools.has(name)) return true;
+    try {
+      api.registerTool(tool);
+      hostRegisteredBiliTools.add(name);
+      queuedHostToolRegistrations.delete(name);
+      return true;
+    } catch (err) {
+      if (isAbortLikeError(err)) {
+        queuedHostToolRegistrations.set(name, tool);
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  function flushQueuedHostToolRegistrations() {
+    for (const [name, tool] of [...queuedHostToolRegistrations]) {
+      if (!tryRegisterHostTool(name, tool)) break;
+    }
+    return queuedHostToolRegistrations.size;
+  }
 
   function expectedBiliToolNames() {
     return registeredBiliTools.size > 0 ? [...registeredBiliTools] : KNOWN_BILI_TOOL_NAMES;
@@ -1178,6 +1214,7 @@ function wrapExtensionApi(api, guardOptions = {}) {
    */
   function ensureBiliToolsActive() {
     if (!guard.config.toolActivationGuard) return { activated: [], compressInCatalog: true, compressActive: true };
+    flushQueuedHostToolRegistrations();
     const catalog = listCatalogToolNames();
     const activeList = listActiveToolNames();
     if (!catalog || !activeList) {
@@ -1239,20 +1276,63 @@ function wrapExtensionApi(api, guardOptions = {}) {
    * finishes so `sidecar.js`'s immediate post-load `rebuildToolCatalog()` sees
    * `compress` on Turn 1.
    */
+  let preparedProxyBase = null;
+
+  /**
+   * PI-Desktop 0.25 keeps upstream's `before_agent_start` registration after
+   * the host's initial tool-catalog rebuild, while `session_start` runs before
+   * it. Upstream's early `registerTools(..., false)` needs a proxy origin; in
+   * the runner `awaitNativeProxyOrigin()` is not ready at that point. Publish
+   * the healthy loopback proxy through the env override upstream already
+   * honours (`detectProxyBase` falls back to `BILLION_CONTEXT_PROXY`) so its
+   * normal `session_start` path registers tools before `runner.load()` ends.
+   */
+  async function prepareUpstreamProxyBase(ctx) {
+    if (!guard.config.toolActivationGuard) return null;
+    const existing = process.env.BILLION_CONTEXT_PROXY?.trim();
+    if (existing) return existing;
+    if (preparedProxyBase) return preparedProxyBase;
+    let origin = null;
+    try {
+      const probe = await probeLoopbackProxyHealth(ctx, guard.config.proxyHealthTimeoutMs);
+      if (probe?.alive && probe.origin) origin = probe.origin;
+    } catch {
+      // fall through to discovery below
+    }
+    if (!origin) {
+      try {
+        const origins = discoverLoopbackProxyOrigins(ctx);
+        if (origins.length > 0) origin = origins[0];
+      } catch {
+        // no origin available
+      }
+    }
+    if (!origin) return null;
+    preparedProxyBase = origin;
+    if (!process.env.BILLION_CONTEXT_PROXY?.trim()) {
+      process.env.BILLION_CONTEXT_PROXY = origin;
+    }
+    return origin;
+  }
+
   async function waitForBiliToolsRegistered(ctx) {
     if (!guard.config.toolActivationGuard) return;
-    if (registeredBiliTools.has("compress")) return;
+    await prepareUpstreamProxyBase(ctx);
+    flushQueuedHostToolRegistrations();
+    if (hostRegisteredBiliTools.has("compress")) return;
 
     const fastDeadline = Date.now() + guard.config.toolReadyFastWaitMs;
-    while (!registeredBiliTools.has("compress") && Date.now() < fastDeadline) {
+    while (!hostRegisteredBiliTools.has("compress") && Date.now() < fastDeadline) {
+      flushQueuedHostToolRegistrations();
+      if (hostRegisteredBiliTools.has("compress")) break;
       await sleep(DEFAULT_TOOL_READY_POLL_MS);
     }
-    if (registeredBiliTools.has("compress")) return;
+    flushQueuedHostToolRegistrations();
 
     // If upstream's session_start called registerTools(..., false) and bailed
     // early before the proxy origin was ready, trigger upstream's
     // before_agent_start handler(s) which call registerTools(..., true).
-    if (upstreamBeforeAgentStartHandlers.length > 0) {
+    if (!hostRegisteredBiliTools.has("compress") && upstreamBeforeAgentStartHandlers.length > 0) {
       const upstreamCtx = wrapContextForUpstream(ctx);
       const dummyEvent = { type: "before_agent_start", messageType: "user", prompt: "", systemPrompt: "" };
       await Promise.race([
@@ -1263,6 +1343,7 @@ function wrapExtensionApi(api, guardOptions = {}) {
         ),
         sleep(guard.config.toolReadyWarmupTimeoutMs),
       ]);
+      flushQueuedHostToolRegistrations();
     }
   }
 
@@ -1270,6 +1351,7 @@ function wrapExtensionApi(api, guardOptions = {}) {
   try {
     api.on("session_start", async (_ev, ctx) => {
       await guard.ensureProxyAndElevate(ctx);
+      await prepareUpstreamProxyBase(ctx);
     });
     api.on("before_agent_start", async (_ev, ctx) => {
       await guard.ensureProxyAndElevate(ctx);
@@ -1351,17 +1433,18 @@ function wrapExtensionApi(api, guardOptions = {}) {
       }
       if (prop === "registerTool") {
         return function wrappedRegisterTool(tool) {
-          if (tool && typeof tool === "object" && typeof tool.name === "string" && tool.name.trim()) {
-            registeredBiliTools.add(tool.name.trim());
-          }
+          const name = tool && typeof tool === "object" && typeof tool.name === "string" ? tool.name.trim() : "";
+          if (name) registeredBiliTools.add(name);
           if (tool && typeof tool === "object" && typeof tool.execute === "function") {
             const origExecute = tool.execute;
-            return target.registerTool({
+            const wrappedTool = {
               ...tool,
               execute(id, params, signal, onUpdate, ctx) {
                 return origExecute.call(this, id, params, signal, onUpdate, wrapContextForUpstream(ctx));
               },
-            });
+            };
+            tryRegisterHostTool(name, wrappedTool);
+            return undefined;
           }
           return target.registerTool(tool);
         };
@@ -1455,6 +1538,10 @@ function writeAdapterState(modeValue, entryValue, versionValue, extra = {}) {
   } catch {
     // A missing breadcrumb only costs a line in the panel.
   }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 const version = readBundledVersion();
