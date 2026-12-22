@@ -8,7 +8,7 @@
 - 上游许可证：[MIT License（含产品出处标注附加条款）](LICENSE)
 - 上游原始 README：保留在 [`README.upstream.md`](README.upstream.md)（其余上游多语言 README、源码与文档均保留）
 - PI-Desktop 插件 ID：`io.github.clockclock1.billion-context`
-- 当前插件版本：`0.2.8`
+- 当前插件版本：`0.2.9`
 - 内置上游内核版本：`billion-context master build 0.0.1476-master.dc40c7d（git dc40c7d，含 v0.1.219 之后更新）`
 
 ## 这个 fork 做了什么
@@ -30,6 +30,7 @@
 - 插件加载时以及看门狗会检查代理是否运行；未运行时自动尝试拉起（可关闭 `autoStart` 只做只读探测）。
 - 自动将本地配置中的压缩可见性标记设为安静模式，减少 ACP 回执/压缩标记重复刷屏导致的干扰。
 - 扩展内置多层 compaction 死锁保护（compaction guard）及 tool-activation 守卫（tool-activation guard）：按上下文预算提前 yield、保留 headroom、保护 overflow、检测取消循环与代理健康、同步代理压缩边界，并在上游注册后等待/激活 billion-context 工具、安装 `session_start` 钩子；针对 PI-Desktop 0.25，在 `session_start` 早期发现并发布本地代理 origin（`BILLION_CONTEXT_PROXY`），并将被 runner 已取消 AsyncLocalStorage 信号拒绝的 `registerTool` 调用排队后在本扩展活动上下文中重放，确保六个工具在 `runner.load()` 结束前进入注册表并进入首轮工具目录；`killNativeCompact` 模式会直接拦截 PI-Desktop 原生 `new_context` / `compact_context` 工具。状态写入 `compaction-guard-state.json`，`adapter-state.json` 同步记录 `toolActivationGuard` 等配置，诊断面板与 `billion_context_status` 可查看。
+- 已针对 **PI-Desktop 0.25.1** 验证兼容性：新 runtime、插件宿主和面板 preload 无需代码适配；真实 `TrustedExtensionRunner` 加载时六个工具首轮全部注册，`new_context` / `compact_context` 拦截及 `session_before_compact` 取消保护均正常。
 - 面板展示完整运行信息与故障诊断，并支持复制完整诊断 JSON、手动启动/重试代理。
 - 注册 `billion_context_status` 工具，让 Agent 可查询压缩/代理状态。
 
@@ -63,7 +64,7 @@
 - 插件清单与适配文件都在本仓库根目录（PI-Desktop 打包时只收录 `main.js`、`extension/`、`views/`、`vendor/billion-context/`，并由平台重建 `manifest.json`）。
 - 上游内核更新时，将新版上游 `dist/` 与 `package.json`、`LICENSE` 同步到 `vendor/billion-context/`，并更新 `manifest.json` 的说明/版本。
 - 上游原始构建与使用文档请见 [`README.upstream.md`](README.upstream.md) 以及上游仓库的 `README.zh-CN.md`、`README.ja.md`、`README.ko.md` 和 `docs/`。
-- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 / 0.2.5 / 0.2.6 / 0.2.7 / 0.2.8 发布说明中。
+- 版本记录见 [`CHANGELOG.md`](CHANGELOG.md)；插件版本记录同时反映在市场的 0.2.3 / 0.2.4 / 0.2.5 / 0.2.6 / 0.2.7 / 0.2.8 / 0.2.9 发布说明中。
 
 ## 署名与许可证
 
